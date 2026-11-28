@@ -98,7 +98,8 @@ return [
     'passwords' => [
         'users' => [
             'provider' => 'users',
-            'table' => 'password_reset_tokens',
+            // The existing migration creates `password_resets`, not Laravel 10's default name.
+            'table' => 'password_resets',
             'expire' => 60,
             'throttle' => 60,
         ],

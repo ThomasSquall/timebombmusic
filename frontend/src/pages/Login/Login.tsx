@@ -1,14 +1,14 @@
 import React from "react";
 import {
+  Alert,
   Box,
   Button,
-  Card,
-  Container,
   FormHelperText,
+  Link,
   TextField,
-  Typography,
 } from "@mui/material";
-import { useNavigate } from "react-router-dom";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router-dom";
+import { AuthLayout } from "components/layout/AuthLayout";
 import { useAuth } from "../../contexts/jwt-provider";
 import { useMounted } from "../../hooks/utils";
 import { useFormik } from "formik";
@@ -17,6 +17,10 @@ import * as Yup from "yup";
 export const Login = (): React.ReactElement => {
   const isMounted = useMounted();
   const navigate = useNavigate();
+  const location = useLocation();
+  const passwordReset = Boolean(
+    (location.state as { passwordReset?: boolean } | null)?.passwordReset
+  );
   const { login } = useAuth();
   const formik = useFormik({
     initialValues: {
@@ -55,95 +59,65 @@ export const Login = (): React.ReactElement => {
   });
 
   return (
-    <>
-      <Box
-        component="main"
-        sx={{
-          backgroundColor: "background.default",
-          display: "flex",
-          flexDirection: "column",
-          minHeight: "100vh",
-        }}
-      >
-        <Container
-          maxWidth="sm"
-          sx={{
-            py: {
-              xs: "60px",
-              md: "120px",
-            },
-          }}
-        >
-          <Card elevation={16} sx={{ p: 4 }}>
-            <Box
-              sx={{
-                alignItems: "center",
-                display: "flex",
-                flexDirection: "column",
-                justifyContent: "center",
-              }}
-            >
-              <img style={{ width: '200px', marginBottom: '20px' }} src="/logo_tbm_azzurro.png" alt="Logo" />
-              <Typography variant="h4">Log in</Typography>
-            </Box>
-            <Box
-              sx={{
-                flexGrow: 1,
-                mt: 3,
-              }}
-            >
-              <form noValidate onSubmit={formik.handleSubmit}>
-                <TextField
-                  autoFocus
-                  error={Boolean(formik.touched.email && formik.errors.email)}
-                  fullWidth
-                  helperText={formik.touched.email && formik.errors.email}
-                  label="Indirizzo email"
-                  margin="normal"
-                  name="email"
-                  onBlur={formik.handleBlur}
-                  onChange={formik.handleChange}
-                  type="email"
-                  value={formik.values.email}
-                />
-                <TextField
-                  error={Boolean(
-                    formik.touched.password && formik.errors.password
-                  )}
-                  fullWidth
-                  helperText={formik.touched.password && formik.errors.password}
-                  label="Password"
-                  margin="normal"
-                  name="password"
-                  onBlur={formik.handleBlur}
-                  onChange={formik.handleChange}
-                  type="password"
-                  value={formik.values.password}
-                />
-                {formik.errors.submit && (
-                  <Box sx={{ mt: 3 }}>
-                    <FormHelperText error>
-                      {formik.errors.submit as string}
-                    </FormHelperText>
-                  </Box>
-                )}
-                <Box sx={{ mt: 2 }}>
-                  <Button
-                    disabled={formik.isSubmitting}
-                    fullWidth
-                    size="large"
-                    type="submit"
-                    variant="contained"
-                  >
-                    Log In
-                  </Button>
-                </Box>
-              </form>
-            </Box>
-          </Card>
-        </Container>
-      </Box>
-    </>
+    <AuthLayout title="Log in">
+      {passwordReset && (
+        <Alert severity="success" sx={{ mb: 1 }}>
+          Password aggiornata. Accedi con la nuova password.
+        </Alert>
+      )}
+      <form noValidate onSubmit={formik.handleSubmit}>
+        <TextField
+          autoFocus
+          error={Boolean(formik.touched.email && formik.errors.email)}
+          fullWidth
+          helperText={formik.touched.email && formik.errors.email}
+          label="Indirizzo email"
+          margin="normal"
+          name="email"
+          onBlur={formik.handleBlur}
+          onChange={formik.handleChange}
+          type="email"
+          value={formik.values.email}
+        />
+        <TextField
+          error={Boolean(
+            formik.touched.password && formik.errors.password
+          )}
+          fullWidth
+          helperText={formik.touched.password && formik.errors.password}
+          label="Password"
+          margin="normal"
+          name="password"
+          onBlur={formik.handleBlur}
+          onChange={formik.handleChange}
+          type="password"
+          value={formik.values.password}
+        />
+        {formik.errors.submit && (
+          <Box sx={{ mt: 3 }}>
+            <FormHelperText error>
+              {formik.errors.submit as string}
+            </FormHelperText>
+          </Box>
+        )}
+        <Box sx={{ mt: 1, textAlign: "right" }}>
+          <Link component={RouterLink} to="/forgot-password" variant="body2">
+            Password dimenticata?
+          </Link>
+        </Box>
+        <Box sx={{ mt: 2 }}>
+          <Button
+            disabled={formik.isSubmitting}
+            fullWidth
+            size="large"
+            type="submit"
+            variant="contained"
+          >
+            Log In
+          </Button>
+        </Box>
+      </form>
+    </AuthLayout>
   );
 };
 
