@@ -1,6 +1,8 @@
 import React from "react";
 import { Route, Routes } from "react-router";
 import { Login } from "pages/Login";
+import { ForgotPassword } from "pages/ForgotPassword";
+import { ResetPassword } from "pages/ResetPassword";
 import { LoginGuard } from "components/layout/LoginGuard";
 import { AppLayout } from "components/layout/AppLayout";
 import { Dashboard } from "pages/Dashboard";
@@ -34,6 +36,8 @@ export const AppRoutes = () => {
   return (
     <Routes>
       <Route path={"/login"} element={<Login />} />
+      <Route path={"/forgot-password"} element={<ForgotPassword />} />
+      <Route path={"/reset-password"} element={<ResetPassword />} />
       <Route
         index
         element={

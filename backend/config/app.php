@@ -57,6 +57,9 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
+    // Public URL of the React app, used to build links sent by email (e.g. password reset).
+    'frontend_url' => rtrim((string) env('FRONTEND_URL', env('CLIENT_ORIGIN_URL', 'http://localhost:3000')), '/'),
+
     'asset_url' => env('ASSET_URL'),
 
     /*
