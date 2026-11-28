@@ -91,3 +91,67 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git push origin deploy-backend --force
+
+  sync-env:
+    name: Sync mail settings into the server .env
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v3
+
+      - name: Update keys in the Cloudways .env over SFTP
+        env:
+          SFTP_HOST: ${{ secrets.BACKEND_SFTP_HOST || secrets.SFTP_HOST }}
+          SFTP_PORT: ${{ secrets.BACKEND_SFTP_PORT || secrets.SFTP_PORT || '22' }}
+          SFTP_USERNAME: ${{ secrets.BACKEND_SFTP_USERNAME || secrets.SFTP_USERNAME }}
+          SSHPASS: ${{ secrets.BACKEND_SFTP_PASSWORD || secrets.SFTP_PASSWORD }}
+          # Absolute path of the backend .env on the server,
+          # e.g. /home/master/applications/<app>/public_html/.env
+          ENV_PATH: ${{ secrets.BACKEND_ENV_PATH }}
+          SYNC_KEYS: MAIL_MAILER,MAIL_HOST,MAIL_PORT,MAIL_ENCRYPTION,MAIL_USERNAME,MAIL_PASSWORD,MAIL_FROM_ADDRESS,MAIL_FROM_NAME,FRONTEND_URL
+          MAIL_MAILER: ${{ secrets.MAIL_MAILER || 'smtp' }}
+          MAIL_HOST: ${{ secrets.MAIL_HOST }}
+          MAIL_PORT: ${{ secrets.MAIL_PORT }}
+          MAIL_ENCRYPTION: ${{ secrets.MAIL_ENCRYPTION }}
+          MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          MAIL_FROM_ADDRESS: ${{ secrets.MAIL_FROM_ADDRESS }}
+          MAIL_FROM_NAME: ${{ secrets.MAIL_FROM_NAME }}
+          FRONTEND_URL: ${{ secrets.FRONTEND_URL }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${ENV_PATH:-}" ]; then
+            echo "::error::Secret BACKEND_ENV_PATH is not set (absolute path of the backend .env on Cloudways)."
+            exit 1
+          fi
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass >/dev/null
+
+          ssh_opts=(-oBatchMode=no -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile="$RUNNER_TEMP/known_hosts")
+          run_sftp() { sshpass -e sftp "${ssh_opts[@]}" -P "$SFTP_PORT" -b - "$SFTP_USERNAME@$SFTP_HOST"; }
+
+          current="$RUNNER_TEMP/server.env"
+          updated="$RUNNER_TEMP/updated.env"
+
+          printf 'get "%s" "%s"\n' "$ENV_PATH" "$current" | run_sftp
+          python3 .github/scripts/merge_env.py "$current" "$updated"
+
+          if cmp -s "$current" "$updated"; then
+            echo "Server .env already up to date."
+            exit 0
+          fi
+
+          printf 'put "%s" "%s.ci-backup"\nput "%s" "%s"\n' \
+            "$current" "$ENV_PATH" "$updated" "$ENV_PATH" | run_sftp
+          echo "Server .env updated (previous version saved as .env.ci-backup)."
+
+          # Drop cached config so Laravel reads the new values. Needs SSH, not just SFTP.
+          app_dir="$(dirname "$ENV_PATH")"
+          if ! sshpass -e ssh "${ssh_opts[@]}" -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" \
+              "cd '$app_dir' && php artisan config:clear"; then
+            echo "::warning::Could not run 'php artisan config:clear' over SSH. If config is cached, clear it from Cloudways."
+          fi
+
+          rm -f "$current" "$updated"
