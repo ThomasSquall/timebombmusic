@@ -135,7 +135,30 @@ jobs:
           current="$RUNNER_TEMP/server.env"
           updated="$RUNNER_TEMP/updated.env"
 
-          printf 'get "%s" "%s"\n' "$ENV_PATH" "$current" | run_sftp
+          # True when a single sftp command succeeds. Output is discarded: the repo
+          # is public, so server paths must never reach the logs.
+          sftp_ok() { printf '%s\n' "$1" | run_sftp >/dev/null 2>&1; }
+          yes_no() { if sftp_ok "$1"; then echo yes; else echo no; fi; }
+
+          # Accept the application folder as well as the .env file itself.
+          if sftp_ok "cd \"$ENV_PATH\""; then
+            ENV_PATH="${ENV_PATH%/}/.env"
+            echo "BACKEND_ENV_PATH is a folder: using the .env inside it."
+          fi
+
+          if ! sftp_ok "get \"$ENV_PATH\" \"$current\""; then
+            echo "::error::No .env found at BACKEND_ENV_PATH for this SFTP user."
+            echo "Diagnostics (yes/no only, paths are not printed):"
+            case "$ENV_PATH" in /*) abs=yes ;; *) abs=no ;; esac
+            echo "- BACKEND_ENV_PATH starts with /: $abs"
+            echo "- its parent folder is visible to this SFTP user: $(yes_no "cd \"$(dirname "$ENV_PATH")\"")"
+            echo "- this SFTP user sees an applications/ folder (Cloudways master user): $(yes_no 'cd applications')"
+            echo "- this SFTP user sees public_html/ in its home (single-application user): $(yes_no 'cd public_html')"
+            echo "If the parent folder is not visible and this is a single-application user, set"
+            echo "BACKEND_SFTP_USERNAME / BACKEND_SFTP_PASSWORD to the Cloudways master credentials."
+            exit 1
+          fi
+
           python3 .github/scripts/merge_env.py "$current" "$updated"
 
           if cmp -s "$current" "$updated"; then
