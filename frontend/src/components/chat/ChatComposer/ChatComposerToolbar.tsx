@@ -20,7 +20,7 @@ import {
 import { Search as SearchIcon } from "icons/search";
 import type { Contact } from "types/Chat";
 import { Scrollbar } from "components/core/Scrollbar";
-import { use } from "hooks/use";
+import { useChatContext } from "hooks/chat";
 import { useAuth } from "contexts/jwt-provider";
 
 interface ChatThreadComposerProps {
@@ -51,7 +51,7 @@ export const ChatComposerToolbar: FC<ChatThreadComposerProps> = (props) => {
   const displaySearchResults = query && isSearchFocused;
   const filteredSearchResults = filterSearchResults(searchResults, recipients);
 
-  const { searchContacts } = use.useChat;
+  const { searchContacts } = useChatContext();
   const { getAccessTokenSilently } = useAuth();
 
   const handleSearchChange = async (

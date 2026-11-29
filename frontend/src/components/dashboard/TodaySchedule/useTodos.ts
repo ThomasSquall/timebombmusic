@@ -15,25 +15,59 @@ const useTodos = (): UseTodosReturnType => {
 
   const UpdateTodoCompleted = useCallback(
     async (index: number, completed: boolean) => {
-      const _todos: Todo[] = [...todos];
-      _todos[index].completed = completed;
+      const previous = todos[index];
+      if (!previous) return;
 
-      const accessToken = await getAccessTokenSilently();
-      await completeTodo({ accessToken, id: _todos[index].id, completed });
-      toast.success("Todo aggiornata con successo");
-      setTodos(_todos);
+      const applyCompleted = (value: boolean) =>
+        setTodos((current) =>
+          current.map((t) =>
+            t.id === previous.id ? { ...t, completed: value } : t
+          )
+        );
+
+      // optimistic update
+      applyCompleted(completed);
+
+      try {
+        const accessToken = await getAccessTokenSilently();
+        const { error } = await completeTodo({
+          accessToken,
+          id: previous.id,
+          completed,
+        });
+
+        if (error) {
+          applyCompleted(previous.completed);
+          toast.error(error.message);
+          return;
+        }
+
+        toast.success("Todo aggiornata con successo");
+      } catch (err) {
+        console.error(err);
+        applyCompleted(previous.completed);
+        toast.error("Qualcosa è andato storto!");
+      }
     },
     [todos, getAccessTokenSilently]
   );
 
   useEffect(() => {
     (async () => {
-      const accessToken = await getAccessTokenSilently();
-      const _todos = await getTodayTodos({
-        accessToken,
-      });
+      try {
+        const accessToken = await getAccessTokenSilently();
+        const { data, error } = await getTodayTodos({ accessToken });
 
-      setTodos((t) => _todos.data as Todo[]);
+        if (error) {
+          toast.error(error.message);
+          setTodos([]);
+          return;
+        }
+
+        setTodos(Array.isArray(data) ? (data as Todo[]) : []);
+      } catch (err) {
+        console.error(err);
+      }
     })();
   }, [getAccessTokenSilently, setTodos]);
 

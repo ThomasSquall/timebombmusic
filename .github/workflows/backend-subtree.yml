@@ -10,6 +10,7 @@ on:
     paths:
       - backend/**
       - .github/workflows/backend-subtree.yml
+      - .github/scripts/**
   workflow_dispatch:
 
 jobs:
@@ -22,59 +23,6 @@ jobs:
         uses: actions/checkout@v3
         with:
           fetch-depth: 0
-
-      - name: Prepare backend environment file
-        env:
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          CLIENT_ORIGIN_URL: ${{ secrets.CLIENT_ORIGIN_URL }}
-          PUSHER_APP_ID: ${{ secrets.PUSHER_APP_ID }}
-          PUSHER_APP_KEY: ${{ secrets.PUSHER_APP_KEY }}
-          PUSHER_APP_SECRET: ${{ secrets.PUSHER_APP_SECRET }}
-          DB_DATABASE: ${{ secrets.DB_DATABASE }}
-          DB_USERNAME: ${{ secrets.DB_USERNAME }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
-          APP_URL: ${{ secrets.APP_URL }}
-        run: |
-          cp backend/.env.example backend/.env
-          python - <<'PY'
-          import os
-
-          def quote_env_value(value: str) -> str:
-              """Quote and escape environment values for dotenv compatibility."""
-              escaped = str(value).replace("\\", "\\\\").replace('"', '\\"')
-              return f'"{escaped}"'
-
-          path = "backend/.env"
-          replacements = {
-              "APP_DEBUG": "false",
-              "JWT_SECRET": os.environ["JWT_SECRET"],
-              "CLIENT_ORIGIN_URL": os.environ["CLIENT_ORIGIN_URL"],
-              "PUSHER_APP_ID": os.environ["PUSHER_APP_ID"],
-              "PUSHER_APP_KEY": os.environ["PUSHER_APP_KEY"],
-              "PUSHER_APP_SECRET": os.environ["PUSHER_APP_SECRET"],
-              "DB_DATABASE": os.environ["DB_DATABASE"],
-              "DB_USERNAME": os.environ["DB_USERNAME"],
-              "DB_PASSWORD": os.environ["DB_PASSWORD"],
-              "APP_URL": os.environ["APP_URL"],
-          }
-
-          with open(path, "r", encoding="utf-8") as f:
-              lines = f.readlines()
-
-          with open(path, "w", encoding="utf-8") as f:
-              for original_line in lines:
-                  line = original_line.rstrip("\n")
-                  if not line or line.lstrip().startswith("#") or "=" not in line:
-                      f.write(original_line)
-                      continue
-
-                  key, value = line.split("=", 1)
-                  if key in replacements:
-                      replacement_value = quote_env_value(replacements[key])
-                      f.write(f"{key}={replacement_value}\n")
-                  else:
-                      f.write(original_line)
-          PY
 
       - name: Configure Git
         run: |
@@ -92,8 +40,32 @@ jobs:
         run: |
           git push origin deploy-backend --force
 
+  pull-backend:
+    name: Pull deploy-backend on Cloudways
+    needs: split-backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Trigger Cloudways git pull
+        env:
+          # Cloudways Access Token (Limited Access: Git pull + operation status).
+          CLOUDWAYS_ACCESS_TOKEN: ${{ secrets.CLOUDWAYS_ACCESS_TOKEN }}
+          # Legacy fallback, only if no access token is set (API keys are end-of-life).
+          CLOUDWAYS_EMAIL: ${{ secrets.CLOUDWAYS_EMAIL }}
+          CLOUDWAYS_API_KEY: ${{ secrets.CLOUDWAYS_API_KEY }}
+          CLOUDWAYS_SERVER_ID: ${{ secrets.CLOUDWAYS_SERVER_ID }}
+          CLOUDWAYS_APP_ID: ${{ secrets.CLOUDWAYS_APP_ID }}
+          CLOUDWAYS_DEPLOY_PATH: ${{ secrets.CLOUDWAYS_DEPLOY_PATH }}
+          CLOUDWAYS_BRANCH: deploy-backend
+        run: python3 -I .github/scripts/cloudways_pull.py
+
   sync-env:
     name: Sync mail settings into the server .env
+    # After the pull, so the cache clear below also picks up the new routes.
+    needs: pull-backend
     runs-on: ubuntu-latest
 
     steps:
@@ -109,7 +81,10 @@ jobs:
           # Backend .env on the server: applications/<folder>/public_html/.env
           # (relative to the SFTP home) or an absolute path; the folder also works.
           ENV_PATH: ${{ secrets.BACKEND_ENV_PATH }}
-          SYNC_KEYS: MAIL_MAILER,MAIL_HOST,MAIL_PORT,MAIL_ENCRYPTION,MAIL_USERNAME,MAIL_PASSWORD,MAIL_FROM_ADDRESS,MAIL_FROM_NAME,FRONTEND_URL
+          SYNC_KEYS: APP_ENV,APP_DEBUG,MAIL_MAILER,MAIL_HOST,MAIL_PORT,MAIL_ENCRYPTION,MAIL_USERNAME,MAIL_PASSWORD,MAIL_FROM_ADDRESS,MAIL_FROM_NAME,FRONTEND_URL
+          # Production must never expose stack traces and server paths in error responses.
+          APP_ENV: production
+          APP_DEBUG: "false"
           MAIL_MAILER: ${{ secrets.MAIL_MAILER || 'smtp' }}
           MAIL_HOST: ${{ secrets.MAIL_HOST }}
           MAIL_PORT: ${{ secrets.MAIL_PORT }}
@@ -205,13 +180,14 @@ jobs:
           fi
           echo "Server .env updated (previous version saved as .env.ci-backup)."
 
-          # Drop cached config so Laravel reads the new values. Needs SSH, not just SFTP.
+          # Drop cached config/routes/views so Laravel reads the new values and
+          # newly deployed routes (a stale route cache answers 404). Needs SSH, not just SFTP.
           app_dir="$(dirname "$resolved")"
           if sshpass -e ssh "${ssh_opts[@]}" -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" \
-              "cd '$app_dir' && php artisan config:clear" >/dev/null 2>&1; then
-            echo "Laravel config cache cleared."
+              "cd '$app_dir' && php artisan optimize:clear" >/dev/null 2>&1; then
+            echo "Laravel caches cleared (config, routes, views)."
           else
-            echo "::warning::Could not run 'php artisan config:clear' over SSH. If config is cached, clear it from Cloudways."
+            echo "::warning::Could not run 'php artisan optimize:clear' over SSH. Clear the caches from Cloudways."
           fi
 
           rm -f "$current" "$updated"

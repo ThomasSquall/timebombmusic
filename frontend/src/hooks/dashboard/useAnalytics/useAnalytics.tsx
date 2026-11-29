@@ -4,6 +4,7 @@ import {
   getTodosPercentages,
   getTodosDaysCount,
 } from "services/dashboard.service";
+import toast from "react-hot-toast";
 import { TodosPercentages } from "types/Todo";
 
 export const useAnalytics = (): TodosPercentages => {
@@ -13,20 +14,31 @@ export const useAnalytics = (): TodosPercentages => {
 
   useEffect(() => {
     (async () => {
-      const accessToken = await getAccessTokenSilently();
-      const _result = (await getTodosPercentages({ accessToken }))
-        ?.data as TodosPercentages;
+      try {
+        const accessToken = await getAccessTokenSilently();
+        const { data: percentages, error } = await getTodosPercentages({
+          accessToken,
+        });
+        const { data: days } = await getTodosDaysCount({ accessToken });
 
-      const days = await getTodosDaysCount({ accessToken });
+        if (error) {
+          toast.error(error.message);
+        }
 
-      setResult({
-        hundred: _result?.hundred,
-        aboveFifty: _result?.aboveFifty,
-        belowFifty: _result?.belowFifty,
-        total:
-          _result?.hundred + _result?.aboveFifty + _result?.belowFifty || 0,
-        days,
-      });
+        const hundred = Number(percentages?.hundred) || 0;
+        const aboveFifty = Number(percentages?.aboveFifty) || 0;
+        const belowFifty = Number(percentages?.belowFifty) || 0;
+
+        setResult({
+          hundred,
+          aboveFifty,
+          belowFifty,
+          total: hundred + aboveFifty + belowFifty,
+          days: Number(days) || 0,
+        });
+      } catch (err) {
+        console.error(err);
+      }
     })();
   }, [getAccessTokenSilently, setResult]);
 

@@ -5,41 +5,43 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Http\Requests\CompleteTodoRequest;
+use App\Http\Requests\UpdateTodoRequest;
 use App\Models\Todo;
-use DateTime;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Validator;
 
 class TodoController extends Controller
 {
-    public function getTodayTodos(): \Illuminate\Http\JsonResponse
+    public function getTodayTodos(): JsonResponse
     {
         $user = get_user_by_auth_header();
-        return response()->json($user->todos()->whereDate('due_date',  Carbon::today())->get());
+        return response()->json($user->todos()->whereDate('due_date', Todo::today())->get());
     }
 
-    public function getTomorrowTodos(): \Illuminate\Http\JsonResponse
+    public function getTomorrowTodos(): JsonResponse
     {
         $user = get_user_by_auth_header();
-        return response()->json($user->todos()->whereDate('due_date',  Carbon::tomorrow())->get());
+        return response()->json($user->todos()->whereDate('due_date', Todo::tomorrow())->get());
     }
 
-    public function getTodo(Todo $todo): \Illuminate\Http\JsonResponse
+    public function getTodo(Todo $todo): JsonResponse
     {
+        if (!$todo->isAccessibleBy(get_user_by_auth_header())) {
+            return $this->forbidden();
+        }
+
         return response()->json($todo);
     }
 
-    public function getTodos()
+    public function getTodos(): JsonResponse
     {
-        \logger("get all todos for user");
-
         $user = get_user_by_auth_header();
         return response()->json($user->todos);
     }
 
-    public function getAllTodos()
+    public function getAllTodos(): JsonResponse
     {
-        \logger("get all todos");
         $user = get_user_by_auth_header();
 
         if ($user->is_admin) {
@@ -49,34 +51,33 @@ class TodoController extends Controller
         return $this->getTodos();
     }
 
-    public function createTodo(Request $request)
+    public function createTodo(Request $request): JsonResponse
     {
         $user = get_user_by_auth_header();
 
         if (!$user->is_admin) {
-            return response()->json([
-                "error" => true,
-                "code" => 101
-            ]);
+            return $this->forbidden();
         }
 
-        $params = json_decode($request->getContent(), true);
+        $validator = Validator::make($request->all(), [
+            'user_id' => 'required|integer|exists:users,id',
+            'name' => 'required|string|max:191',
+            'notes' => 'nullable|string|max:191',
+            'due_date' => ['required', UpdateTodoRequest::dueDateRule()],
+        ]);
+
+        if ($validator->fails()) {
+            return UpdateTodoRequest::validationErrorResponse($validator);
+        }
+
+        $data = $validator->validated();
 
         $todo = new Todo();
-        $todo->user_id = $params['user_id'];
-        $todo->name = $params['name'];
-        $todo->notes = $params['notes'];
-
-        if (!empty($params['due_date']) && strtotime($params['due_date'])) {
-            $params['due_date'] = strtotime($params['due_date']);
-        } else {
-            $params['due_date'] = (int)$params['due_date'];
-            $params['due_date'] /= 1000;
-
-            $params['due_date'] += 7200;
-        }
-
-        $todo->due_date = date("Y-m-d", $params['due_date']);
+        $todo->user_id = (int) $data['user_id'];
+        $todo->name = $data['name'];
+        $todo->notes = $data['notes'] ?? '';
+        $todo->completed = false;
+        $todo->due_date = Todo::normalizeDueDate($data['due_date']);
         $todo->save();
         $todo->refresh();
 
@@ -87,42 +88,34 @@ class TodoController extends Controller
         ]);
     }
 
-    public function updateTodo(Todo $todo, Request $request)
+    /**
+     * Only the keys present in the body are changed (e.g. the calendar
+     * drag&drop sends just due_date and must not touch "completed").
+     */
+    public function updateTodo(Todo $todo, UpdateTodoRequest $request): JsonResponse
     {
-        \logger("update todo");
-        $user = get_user_by_auth_header();
-
-        if (!$user->is_admin && $todo->user_id !== $user->id) {
-            return response()->json([
-                "error" => true,
-                "code" => 101
-            ]);
+        if (!$todo->isAccessibleBy(get_user_by_auth_header())) {
+            return $this->forbidden();
         }
 
-        $params = json_decode($request->getContent(), true);
+        $data = $request->validated();
 
-        $todo->name = $params['name'] ?? $todo->name;
-        $todo->notes = $params['notes'] ?? $todo->notes;
-
-        if (isset($params['due_date']) && !empty($params['due_date'])) {
-            $inputDate = $params['due_date']; // Example: "15/11/2024"
-
-            // Create a DateTime object with the given format
-            $dateTime = DateTime::createFromFormat('d/m/Y', $inputDate);
-
-            if ($dateTime !== false) {
-                // Format the date as Y-m-d
-                $formattedDate = $dateTime->format('Y-m-d');
-                $params['due_date'] = $formattedDate;
-            } else {
-                unset($params['due_date']);
-            }
+        if (array_key_exists('name', $data)) {
+            $todo->name = $data['name'];
         }
 
-        $todo->due_date = isset($params['due_date']) ? date("Y-m-d", strtotime($params['due_date'])) : $todo->due_date;
-        $todo->completed = isset($params['completed']) ? $params['completed'] : 0;
+        if (array_key_exists('notes', $data)) {
+            // Column is a non-nullable string: "" / null clear the notes.
+            $todo->notes = $data['notes'] ?? '';
+        }
 
-        \logger("todo", [$todo->toArray()]);
+        if (array_key_exists('completed', $data)) {
+            $todo->completed = (bool) $data['completed'];
+        }
+
+        if (array_key_exists('due_date', $data)) {
+            $todo->due_date = Todo::normalizeDueDate($data['due_date']);
+        }
 
         $todo->save();
         $todo->refresh();
@@ -133,21 +126,14 @@ class TodoController extends Controller
         ]);
     }
 
-    public function completeTodo(Todo $todo, CompleteTodoRequest $request)
+    public function completeTodo(Todo $todo, CompleteTodoRequest $request): JsonResponse
     {
-        $user = get_user_by_auth_header();
-
-        if ($todo->user_id !== $user->id) {
-            return response()->json([
-                "error" => true,
-                "code" => 101
-            ]);
+        if (!$todo->isAccessibleBy(get_user_by_auth_header())) {
+            return $this->forbidden();
         }
 
-        $params = json_decode($request->getContent(), true);
-
-        $todo->completed = $params['completed'];
-        $todo->update();
+        $todo->completed = $request->boolean('completed');
+        $todo->save();
         $todo->refresh();
 
         return response()->json([
@@ -156,15 +142,10 @@ class TodoController extends Controller
         ]);
     }
 
-    public function deleteTodo(Todo $todo)
+    public function deleteTodo(Todo $todo): JsonResponse
     {
-        $user = get_user_by_auth_header();
-
-        if (!$user->is_admin && $todo->user_id !== $user->id) {
-            return response()->json([
-                "error" => true,
-                "code" => 101
-            ]);
+        if (!$todo->isAccessibleBy(get_user_by_auth_header())) {
+            return $this->forbidden();
         }
 
         $todo->delete();
@@ -173,5 +154,14 @@ class TodoController extends Controller
             "error" => false,
             "code" => 100
         ]);
+    }
+
+    private function forbidden(): JsonResponse
+    {
+        return response()->json([
+            "error" => true,
+            "code" => 101,
+            "message" => "You are not allowed to access this todo",
+        ], 403);
     }
 }

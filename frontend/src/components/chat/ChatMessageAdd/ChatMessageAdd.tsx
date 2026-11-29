@@ -1,6 +1,8 @@
 import type { ChangeEvent, FC, KeyboardEvent } from "react";
 import { useRef, useState } from "react";
 import PropTypes from "prop-types";
+import { useUser } from "hooks/user";
+import { avatarUrl } from "utils/avatar-url";
 import { Avatar, Box, IconButton, TextField, Tooltip } from "@mui/material";
 import { PaperAirplane as PaperAirplaneIcon } from "icons/paper-airplane";
 import { Photograph as PhotographIcon } from "icons/photograph";
@@ -15,11 +17,10 @@ export const ChatMessageAdd: FC<ChatMessageAddProps> = (props) => {
   const { disabled, onSend, ...other } = props;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [body, setBody] = useState<string>("");
-  // To get the user from the authContext, you can use
-  // `const { user } = useAuth();`
+  const currentUser = useUser();
   const user = {
-    avatar: "/static/mock-images/avatars/avatar-anika_visser.png",
-    name: "Anika Visser",
+    avatar: avatarUrl(currentUser?.avatar),
+    name: currentUser?.name || currentUser?.email || "",
   };
 
   const handleAttach = (): void => {

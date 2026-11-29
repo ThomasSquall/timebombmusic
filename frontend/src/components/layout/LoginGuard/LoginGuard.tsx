@@ -1,7 +1,7 @@
 import React from "react";
 import Freshchat from "components/core/Freshchat";
 import { useAuth } from "contexts/jwt-provider";
-import { useNavigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 
 type LoginGuardProps = {
   children: React.ReactNode;
@@ -10,18 +10,26 @@ type LoginGuardProps = {
 export const LoginGuard = ({
   children,
 }: LoginGuardProps): React.ReactElement => {
-  const navigate = useNavigate();
-  const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
+  const { isAuthenticated, loading, user } = useAuth();
 
   if (loading) {
     return <></>;
   }
 
   if (!isAuthenticated) {
-    navigate("/login");
-    return <></>;
+    return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
-  return <><Freshchat isAuthenticated={isAuthenticated} />{children}</>;
+  // Keyed by user id: when the session identity changes (start/stop
+  // impersonation) every protected page remounts, so user-scoped state
+  // (todos, analytics, chat threads and subscriptions) is reloaded instead of
+  // showing the previous user's data.
+  return (
+    <React.Fragment key={user?.id ?? "anonymous"}>
+      <Freshchat isAuthenticated={isAuthenticated} />
+      {children}
+    </React.Fragment>
+  );
 };
 export default LoginGuard;

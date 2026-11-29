@@ -18,10 +18,10 @@ class CheckIsAdmin
      */
     public function handle(Request $request, Closure $next)
     {
+        // Verified user from the api JWT guard (signature/expiry checked).
         $user = get_user_by_auth_header();
 
         if (!$user || !$user->is_admin) {
-            // You can throw an ApiException or return a response here
             throw new ApiException('Unauthorized: Admin access only', 403);
         }
 

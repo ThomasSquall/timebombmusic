@@ -4,6 +4,20 @@ import { callExternalApi } from "./external-api.service";
 
 const apiServerUrl = process.env.REACT_APP_API_SERVER_URL;
 
+// Legacy safety net: a 2xx body with `error: true` is still treated as an error.
+const call = async (config: AxiosRequestConfig): Promise<ApiResponse> => {
+  const { data, error } = await callExternalApi({ config });
+
+  if (!error && data && !Array.isArray(data) && data.error === true) {
+    return {
+      data: null,
+      error: { message: data.message || "Operazione non consentita" },
+    };
+  }
+
+  return { data, error };
+};
+
 type GetTodosParams = {
   accessToken: string;
 };
@@ -22,12 +36,7 @@ export const getTodayTodos = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 export const getTomorrowTodos = async ({
@@ -42,12 +51,7 @@ export const getTomorrowTodos = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 export const getTodos = async ({
@@ -62,12 +66,7 @@ export const getTodos = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 export const getTodo = async ({
@@ -83,12 +82,7 @@ export const getTodo = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 export const getAllTodos = async ({
@@ -103,13 +97,7 @@ export const getAllTodos = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 type CreateTodosParams = {
@@ -142,21 +130,16 @@ export const createTodo = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 type UpdateTodoParams = {
   accessToken: string;
   id: number;
-  name: string;
+  name?: string;
   notes?: string;
-  due_date: string;
-  completed: boolean;
+  due_date?: string;
+  completed?: boolean;
 };
 
 export const updateTodo = async ({
@@ -170,11 +153,13 @@ export const updateTodo = async ({
   const config: AxiosRequestConfig = {
     url: `${apiServerUrl}/todo/${id}`,
     method: "PUT",
+    // Only send the fields the caller passed (undefined is dropped by JSON);
+    // false / "" are meaningful values and must be sent as-is.
     data: {
-      name: name || undefined,
-      notes: notes || undefined, 
-      due_date: due_date || undefined,
-      completed: completed || undefined
+      name,
+      notes,
+      due_date,
+      completed,
     },
     headers: {
       "Content-Type": "application/json",
@@ -182,12 +167,7 @@ export const updateTodo = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 type ChangeTodoDatePrams = {
@@ -213,12 +193,7 @@ export const changeTodoDate = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 type CompleteTodoParams = {
@@ -244,12 +219,7 @@ export const completeTodo = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };
 
 type DeleteTodoParams = {
@@ -270,10 +240,5 @@ export const deleteTodo = async ({
     },
   };
 
-  const { data, error } = await callExternalApi({ config });
-
-  return {
-    data,
-    error,
-  };
+  return call(config);
 };

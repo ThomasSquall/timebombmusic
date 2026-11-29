@@ -13,26 +13,7 @@ class DashboardController extends Controller
         /** @var Todo[] $todos */
         $todos = $user->todos;
 
-        $byDates = [];
-
-        foreach ($todos as $todo) {
-            if ($todo->due_date > date('Y-m-d')) {
-                continue;
-            }
-
-            if (!isset($byDates[$todo->due_date])) {
-                $byDates[$todo->due_date] = [
-                    'completed' => 0,
-                    'total' => 0
-                ];
-            }
-
-            if ($todo->completed) {
-                $byDates[$todo->due_date]['completed']++;
-            }
-
-            $byDates[$todo->due_date]['total']++;
-        }
+        $byDates = $this->pastDaysStats($todos);
 
         $byPercentage = [
             'below_50' => 0,
@@ -60,12 +41,48 @@ class DashboardController extends Controller
         /** @var Todo[] $todos */
         $todos = $user->todos;
 
-        $completedDays = [];
-
-        foreach ($todos as $todo) {
-            $completedDays[$todo->due_date] = $todo->due_date;
-        }
+        // "Giorni completati": past-or-today days whose todos are all completed
+        // (shown in the dashboard as <completed days> / <days with todos>).
+        $completedDays = array_filter(
+            $this->pastDaysStats($todos),
+            fn (array $day) => $day['completed'] === $day['total']
+        );
 
         return response()->json(count($completedDays));
+    }
+
+    /**
+     * Per-day completed/total counters for every day up to today (Europe/Rome).
+     *
+     * @param iterable<Todo> $todos
+     * @return array<string, array{completed: int, total: int}>
+     */
+    private function pastDaysStats(iterable $todos): array
+    {
+        $today = Todo::today();
+        $byDates = [];
+
+        foreach ($todos as $todo) {
+            $day = substr((string) $todo->due_date, 0, 10);
+
+            if ($day > $today) {
+                continue;
+            }
+
+            if (!isset($byDates[$day])) {
+                $byDates[$day] = [
+                    'completed' => 0,
+                    'total' => 0
+                ];
+            }
+
+            if ($todo->completed) {
+                $byDates[$day]['completed']++;
+            }
+
+            $byDates[$day]['total']++;
+        }
+
+        return $byDates;
     }
 }

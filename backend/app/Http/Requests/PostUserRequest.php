@@ -5,32 +5,27 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use Illuminate\Contracts\Validation\ValidationRule;
-use Illuminate\Http\Request;
-use JetBrains\PhpStorm\ArrayShape;
+use Illuminate\Foundation\Http\FormRequest;
 
-class PostUserRequest extends Request
+/**
+ * POST /api/user  body: { email, name, password }  (admin only, see routes)
+ */
+class PostUserRequest extends FormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     *
-     * @return bool
-     */
     public function authorize(): bool
     {
         return true;
     }
 
     /**
-     * Get the validation rules that apply to the request.
-     *
      * @return array<string, ValidationRule|array|string>
      */
-    #[ArrayShape(['user.email' => "string", 'user.user_id' => 'string'])]
     public function rules(): array
     {
         return [
-            'user.email' => 'required|email',
-            'user.user_id' => 'string'
+            'email' => 'required|email|max:255|unique:users,email',
+            'name' => 'required|string|max:255',
+            'password' => 'required|string|min:8',
         ];
     }
 }

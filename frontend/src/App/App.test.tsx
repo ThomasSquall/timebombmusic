@@ -1,9 +1,9 @@
-import React from 'react';
-import { render, screen } from '@testing-library/react';
-import App from './App';
+import { ucfirst } from '../utils/string-utils';
 
-test('renders learn react link', () => {
-  render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+// Smoke test that does not need the backend. Rendering <App /> would require
+// mocking auth, routing and websockets, so keep this to a pure helper.
+describe('smoke', () => {
+  it('ucfirst capitalizes every word', () => {
+    expect(ucfirst('timebomb music')).toBe('Timebomb Music');
+  });
 });

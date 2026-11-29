@@ -16,6 +16,16 @@ class TrustProxies extends Middleware
      */
     protected $proxies;
 
+    public function __construct()
+    {
+        // TRUSTED_PROXIES: "*" or a comma-separated list of proxy IPs/CIDRs.
+        $proxies = config('app.trusted_proxies');
+
+        if (is_string($proxies) && $proxies !== '') {
+            $this->proxies = $proxies === '*' ? '*' : array_map('trim', explode(',', $proxies));
+        }
+    }
+
     /**
      * The headers that should be used to detect proxies.
      *

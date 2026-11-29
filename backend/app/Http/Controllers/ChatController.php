@@ -1,116 +1,308 @@
 <?php
 
+declare(strict_types=1);
+
 namespace App\Http\Controllers;
 
-use App\Contracts\JWTServiceInterface;
 use App\Events\NewMessage;
 use App\Http\Requests\PostMessageRequest;
 use App\Http\Requests\PostThreadRequest;
 use App\Models\Message;
 use App\Models\Thread;
+use App\Models\User;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class ChatController extends Controller
 {
-    public function getThread(int $id): \Illuminate\Http\JsonResponse
+    /** Max number of messages returned by getThread (the most recent ones). */
+    private const THREAD_MESSAGES_LIMIT = 200;
+
+    /** Max number of results returned by searchContacts. */
+    private const SEARCH_LIMIT = 50;
+
+    /** Max length of a contacts search query. */
+    private const SEARCH_MAX_LENGTH = 100;
+
+    private const CONTACT_COLUMNS = ['id', 'name', 'email', 'avatar'];
+
+    public function getThread(string $id): JsonResponse
     {
-        $user = get_user_by_auth_header();
-        $thread = Thread::with('messages')->find($id);
+        $user = $this->currentUser();
 
-        foreach ($thread->participants as $participant) {
-            $found = $user->id === $participant->id;
-
-            if ($found) {
-                return response()->json($thread);
-            }
+        if (!Thread::isId($id)) {
+            return $this->threadNotFound();
         }
 
-        return response()->json([
-            "error" => "Not found"
-        ])->setStatusCode(201);
-    }
+        // Non-participants get the same 404 as a missing thread, to not leak existence.
+        $thread = Thread::query()
+            ->whereKey((int) $id)
+            ->forParticipant($user->id)
+            ->first();
 
-    public function getThreadByUser(int $id)
-    {
-        $user = get_user_by_auth_header();
-        $_thread = null;
-
-        foreach ($user->threads as $thread) {
-            foreach ($thread->participants as $participant) {
-                if ($participant->id === $id) {
-                    $_thread = $thread;
-                    break;
-                }
-            }
-
-            if ($_thread) {
-                break;
-            }
+        if (!$thread) {
+            return $this->threadNotFound();
         }
 
-        if (!$_thread) {
-            $_thread = new Thread();
-            $_thread->type = "ONE_TO_ONE";
-            $_thread->save();
-            $_thread->participants()->attach($user->id);
-            $_thread->participants()->attach($id);
-            $_thread->update();
+        return response()->json($this->presentThreadWithLatestMessages($thread));
+    }
 
-            $_thread->refresh();
+    public function getThreadByUser(string $id): JsonResponse
+    {
+        $user = $this->currentUser();
+
+        if (!Thread::isId($id)) {
+            return response()->json(['message' => 'User not found.'], 404);
         }
 
-        return response()->json($_thread);
+        $otherId = (int) $id;
+
+        if ($otherId === (int) $user->id) {
+            return response()->json(['message' => 'You cannot start a conversation with yourself.'], 422);
+        }
+
+        if (!User::query()->whereKey($otherId)->exists()) {
+            return response()->json(['message' => 'User not found.'], 404);
+        }
+
+        [$thread] = $this->findOrCreateOneToOne((int) $user->id, $otherId);
+
+        return response()->json($this->presentThreadWithLatestMessages($thread));
     }
 
-    public function getThreads()
+    public function getThreads(): JsonResponse
     {
-        $user = get_user_by_auth_header();
-        return response()->json($user->threads ?? []);
+        $user = $this->currentUser();
+
+        $threads = Thread::query()
+            ->forParticipant($user->id)
+            ->with(['participants' => $this->participantColumns(), 'latestMessage'])
+            ->withMax('messages', 'created_at')
+            ->orderByRaw('COALESCE(messages_max_created_at, threads.updated_at, threads.created_at) DESC')
+            ->orderByDesc('threads.id')
+            ->get();
+
+        // The sidebar only renders the last message as a preview: send just that one in `messages`.
+        $payload = $threads->map(function (Thread $thread) {
+            $messages = $thread->latestMessage ? collect([$thread->latestMessage]) : collect();
+
+            return $this->presentThread($thread, $messages);
+        })->values();
+
+        return response()->json($payload);
     }
 
-    public function createThread(PostThreadRequest $request)
+    public function createThread(PostThreadRequest $request): JsonResponse
     {
-        $params = json_decode($request->getContent(), true);
+        $user = $this->currentUser();
+        $selfId = (int) $user->id;
+
+        $otherIds = collect($request->validated('participants'))
+            ->map(fn ($id) => (int) $id)
+            ->reject(fn (int $id) => $id === $selfId)
+            ->unique()
+            ->values();
+
+        if ($otherIds->isEmpty()) {
+            return response()->json([
+                'message' => 'A thread needs at least one participant other than yourself.',
+                'errors' => ['participants' => ['A thread needs at least one participant other than yourself.']],
+            ], 422);
+        }
+
+        if ($otherIds->count() === 1) {
+            [$thread, $created] = $this->findOrCreateOneToOne($selfId, $otherIds->first());
+
+            return response()->json($this->presentThreadWithLatestMessages($thread), $created ? 201 : 200);
+        }
+
+        $thread = DB::transaction(function () use ($selfId, $otherIds) {
+            $thread = new Thread();
+            $thread->type = Thread::TYPE_GROUP;
+            $thread->save();
+            $thread->participants()->attach($otherIds->prepend($selfId)->all());
+
+            return $thread;
+        });
+
+        return response()->json($this->presentThreadWithLatestMessages($thread), 201);
     }
 
-    public function getContacts()
+    public function getContacts(): JsonResponse
     {
-        return response()->json(\App\Models\User::all());
+        $user = $this->currentUser();
+
+        $contacts = User::query()
+            ->select(self::CONTACT_COLUMNS)
+            ->whereKeyNot($user->id)
+            ->orderBy('name')
+            ->orderBy('id')
+            ->get();
+
+        return response()->json($contacts);
     }
 
-    public function searchContacts(string $query)
+    public function searchContacts(string $query): JsonResponse
     {
-        if ($query === "") {
+        $user = $this->currentUser();
+        $query = trim($query);
+
+        if ($query === '') {
             return response()->json([]);
         }
 
-        $user = get_user_by_auth_header();
+        if (mb_strlen($query) > self::SEARCH_MAX_LENGTH) {
+            return response()->json(['message' => 'The search query is too long.'], 422);
+        }
 
-        $contacts = \App\Models\User::where([
-            ['email', 'LIKE', '%'.$query.'%'],
-            ['email', '!=', $user->email],
-        ])->orWhere([
-            ['name', 'LIKE', '%'.$query.'%'],
-            ['email', '!=', $user->email],
-        ])->get();
+        // Escape LIKE wildcards with "!" (portable across MySQL and SQLite, unlike backslash).
+        $like = '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $query) . '%';
 
-        return response()->json($contacts ?? []);
+        $contacts = User::query()
+            ->select(self::CONTACT_COLUMNS)
+            ->whereKeyNot($user->id)
+            ->where(function (Builder $q) use ($like) {
+                $q->whereRaw("email LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("name LIKE ? ESCAPE '!'", [$like]);
+            })
+            ->orderBy('name')
+            ->orderBy('id')
+            ->limit(self::SEARCH_LIMIT)
+            ->get();
+
+        return response()->json($contacts);
     }
 
-    public function sendMessage(int $threadId, PostMessageRequest $request)
+    public function sendMessage(string $threadId, PostMessageRequest $request): JsonResponse
     {
-        $params = json_decode($request->getContent(), true);
-        $user = get_user_by_auth_header();
+        // PostMessageRequest::authorize() already ensured the user is a participant of $threadId (403 otherwise).
+        $user = $this->currentUser();
+
         $message = new Message();
-        $message->author_id = $user->id;
-        $message->thread_id = $threadId;
-        $message->body = $params['body'];
-        $message->content_type = "text";
+        $message->author_id = (int) $user->id;
+        $message->thread_id = (int) $threadId;
+        $message->body = $request->validated('body');
+        $message->content_type = 'text';
         $message->save();
 
-        event(new NewMessage($message));
+        Thread::query()->whereKey($message->thread_id)->update(['updated_at' => $message->created_at]);
+
+        try {
+            event(new NewMessage($message));
+        } catch (\Throwable $e) {
+            // The message is stored: a websocket outage must not turn the request into a 500.
+            report($e);
+        }
 
         return response()->json([
-            'result' => 'success'
+            'result' => 'success',
+            'message' => $message->toPublicArray(),
         ]);
+    }
+
+    private function currentUser(): User
+    {
+        /** @var User|null $user */
+        $user = auth('api')->user();
+
+        // Routes are behind auth:api, this is a safety net.
+        abort_if($user === null, response()->json(['message' => 'Requires authentication'], 401));
+
+        return $user;
+    }
+
+    private function threadNotFound(): JsonResponse
+    {
+        return response()->json(['message' => 'Thread not found.'], 404);
+    }
+
+    /**
+     * Eager-load constraint selecting only the user columns safe to expose to other participants.
+     */
+    private function participantColumns(): \Closure
+    {
+        return function (BelongsToMany $q) {
+            $q->select(Thread::PARTICIPANT_COLUMNS);
+        };
+    }
+
+    /**
+     * Find the ONE_TO_ONE thread between two users, or create it.
+     * Serialized per pair of users (row locks on both users) so double clicks can't create duplicates.
+     *
+     * @return array{0: Thread, 1: bool} [thread, created]
+     */
+    private function findOrCreateOneToOne(int $userId, int $otherId): array
+    {
+        return DB::transaction(function () use ($userId, $otherId) {
+            $ids = [$userId, $otherId];
+            sort($ids);
+
+            // Lock both user rows in a stable order: concurrent requests for the same pair wait here.
+            User::query()->whereKey($ids)->orderBy('id')->lockForUpdate()->get(['id']);
+
+            $existing = Thread::query()
+                ->where('type', Thread::TYPE_ONE_TO_ONE)
+                ->forParticipant($userId)
+                ->forParticipant($otherId)
+                ->orderBy('id')
+                ->first();
+
+            if ($existing) {
+                return [$existing, false];
+            }
+
+            $thread = new Thread();
+            $thread->type = Thread::TYPE_ONE_TO_ONE;
+            $thread->save();
+            $thread->participants()->attach([$userId, $otherId]);
+
+            return [$thread, true];
+        });
+    }
+
+    /**
+     * Thread with safe participant fields and its latest messages (max THREAD_MESSAGES_LIMIT), oldest first.
+     */
+    private function presentThreadWithLatestMessages(Thread $thread): array
+    {
+        $thread->load(['participants' => $this->participantColumns()]);
+
+        $messages = $thread->messages()
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(self::THREAD_MESSAGES_LIMIT)
+            ->get()
+            ->reverse()
+            ->values();
+
+        return $this->presentThread($thread, $messages);
+    }
+
+    /**
+     * @param Collection<int, Message> $messages
+     */
+    private function presentThread(Thread $thread, Collection $messages): array
+    {
+        return [
+            'id' => (int) $thread->id,
+            'type' => $thread->type,
+            'unread_count' => (int) ($thread->unread_count ?? 0),
+            'created_at' => $thread->created_at?->toJSON(),
+            'updated_at' => $thread->updated_at?->toJSON(),
+            'participants' => $thread->participants
+                ->map(fn (User $p) => [
+                    'id' => (int) $p->id,
+                    'name' => $p->name,
+                    'email' => $p->email,
+                    'avatar' => $p->avatar,
+                ])
+                ->values()
+                ->all(),
+            'messages' => $messages->map(fn (Message $m) => $m->toPublicArray())->values()->all(),
+        ];
     }
 }

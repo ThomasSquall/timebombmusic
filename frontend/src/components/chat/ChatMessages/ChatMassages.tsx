@@ -5,7 +5,8 @@ import type { Message, Participant } from "types/Chat";
 import { ChatMessage } from "components/chat/ChatMessage";
 import { useUser } from "../../../hooks/user";
 import { User } from "../../../types/User";
-import { use } from "../../../hooks/use";
+import { useChatContext } from "../../../hooks/chat";
+import { avatarUrl } from "utils/avatar-url";
 
 interface ChatMessagesProps {
   messages: Message[];
@@ -18,14 +19,9 @@ export const ChatMessages: FC<ChatMessagesProps> = (props) => {
   // `const { user } = useAuth();`
   const user = useUser() as User;
 
-  const { thread } = use.useChat;
+  const { thread } = useChatContext();
   const messages = thread?.messages ?? [];
   const participants = thread?.participants ?? [];
-
-  if (user) {
-    user.avatar = "/static/mock-images/avatars/avatar-anika_visser.png";
-    user.name = "Anika Visser";
-  }
 
   return (
     <Box sx={{ p: 2 }} {...other}>
@@ -40,11 +36,11 @@ export const ChatMessages: FC<ChatMessagesProps> = (props) => {
         // Since chat mock db is not synced with external auth providers
         // we set the user details from user auth state instead of thread participants
         if ("" + message.author_id === "" + user?.id) {
-          authorAvatar = user?.avatar ?? "";
+          authorAvatar = avatarUrl(user?.avatar) ?? null;
           authorName = "Me";
           authorType = "user";
         } else {
-          authorAvatar = participant?.avatar ?? "";
+          authorAvatar = avatarUrl(participant?.avatar) ?? null;
           authorName = participant?.name ?? (participant?.email ?? "");
           authorType = "contact";
         }

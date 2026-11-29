@@ -1,6 +1,7 @@
 import { Todo } from "types/Todo";
 import { useEffect, useState } from "react";
 import { getTomorrowTodos } from "../../../services/todos.service";
+import toast from "react-hot-toast";
 import { useAuth } from "contexts/jwt-provider";
 
 const useTodos = (): Todo[] => {
@@ -9,12 +10,20 @@ const useTodos = (): Todo[] => {
 
   useEffect(() => {
     (async () => {
-      const accessToken = await getAccessTokenSilently();
-      const _todos = await getTomorrowTodos({
-        accessToken,
-      });
+      try {
+        const accessToken = await getAccessTokenSilently();
+        const { data, error } = await getTomorrowTodos({ accessToken });
 
-      setTodos(_todos.data as Todo[]);
+        if (error) {
+          toast.error(error.message);
+          setTodos([]);
+          return;
+        }
+
+        setTodos(Array.isArray(data) ? (data as Todo[]) : []);
+      } catch (err) {
+        console.error(err);
+      }
     })();
   }, [getAccessTokenSilently, setTodos]);
 

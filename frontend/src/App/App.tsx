@@ -6,9 +6,6 @@ import { CssBaseline } from "@mui/material";
 import { Toaster } from "react-hot-toast";
 import { BrowserRouter } from "react-router-dom";
 import { Splashscreen } from "components/core/Splashscreen";
-import { use } from "hooks/use";
-import { useChat } from "hooks/chat";
-import { useUser } from "hooks/user";
 import { AdapterDateFns } from "@mui/x-date-pickers/AdapterDateFns";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { JWTProvider, useAuth } from "contexts/jwt-provider";
@@ -16,8 +13,6 @@ import { AppRoutes } from "./app-routes";
 
 const InternalApp = (): React.ReactElement => {
   const { loading } = useAuth();
-  use.useChat = useChat();
-  use.useUser = useUser();
 
   if (loading) {
     return <Splashscreen />;

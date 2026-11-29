@@ -4,6 +4,7 @@ import { Login } from "pages/Login";
 import { ForgotPassword } from "pages/ForgotPassword";
 import { ResetPassword } from "pages/ResetPassword";
 import { LoginGuard } from "components/layout/LoginGuard";
+import { AdminGuard } from "components/layout/AdminGuard";
 import { AppLayout } from "components/layout/AppLayout";
 import { Dashboard } from "pages/Dashboard";
 import { Chat } from "pages/Chat";
@@ -13,7 +14,6 @@ import { NewTodo } from "pages/NewTodo";
 import { EditUsers } from "pages/EditUsers";
 import { Profile } from "pages/Profile";
 import { UserInfo } from "pages/UserInfo";
-import { use } from "hooks/use";
 import {
   ManualeDellArtista,
   DalSognoAllaRealta,
@@ -31,8 +31,6 @@ import {
 import Documentations from "../pages/Documentations/Documentations";
 
 export const AppRoutes = () => {
-  const user = use.useUser;
-
   return (
     <Routes>
       <Route path={"/login"} element={<Login />} />
@@ -208,66 +206,66 @@ export const AppRoutes = () => {
           </LoginGuard>
         }
       />
-      {user?.is_admin && (
-        <Route
-          path={"/users"}
-          element={
-            <LoginGuard>
+      <Route
+        path={"/users"}
+        element={
+          <LoginGuard>
+            <AdminGuard>
               <AppLayout>
                 <Users />
               </AppLayout>
-            </LoginGuard>
-          }
-        ></Route>
-      )}
-      {user?.is_admin && (
-        <Route
-          path={"/users/:id/todos/new"}
-          element={
-            <LoginGuard>
+            </AdminGuard>
+          </LoginGuard>
+        }
+      />
+      <Route
+        path={"/users/:id/todos/new"}
+        element={
+          <LoginGuard>
+            <AdminGuard>
               <AppLayout>
                 <NewTodo />
               </AppLayout>
-            </LoginGuard>
-          }
-        ></Route>
-      )}
-      {user?.is_admin && (
-        <Route
-          path={"/todos/:todoId/edit"}
-          element={
-            <LoginGuard>
+            </AdminGuard>
+          </LoginGuard>
+        }
+      />
+      <Route
+        path={"/todos/:todoId/edit"}
+        element={
+          <LoginGuard>
+            <AdminGuard>
               <AppLayout>
                 <NewTodo />
               </AppLayout>
-            </LoginGuard>
-          }
-        ></Route>
-      )}
-      {user?.is_admin && (
-        <Route
-          path={"/users/:id/edit"}
-          element={
-            <LoginGuard>
+            </AdminGuard>
+          </LoginGuard>
+        }
+      />
+      <Route
+        path={"/users/:id/edit"}
+        element={
+          <LoginGuard>
+            <AdminGuard>
               <AppLayout>
                 <EditUsers />
               </AppLayout>
-            </LoginGuard>
-          }
-        ></Route>
-      )}
-      {user?.is_admin && (
-        <Route
-          path={"/users/:id"}
-          element={
-            <LoginGuard>
+            </AdminGuard>
+          </LoginGuard>
+        }
+      />
+      <Route
+        path={"/users/:id"}
+        element={
+          <LoginGuard>
+            <AdminGuard>
               <AppLayout>
                 <UserInfo />
               </AppLayout>
-            </LoginGuard>
-          }
-        ></Route>
-      )}
+            </AdminGuard>
+          </LoginGuard>
+        }
+      />
       <Route
         path={"*"}
         element={

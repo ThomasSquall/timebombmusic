@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\PostUserRequest;
 use App\Http\Requests\PutUserRequest;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 use Tymon\JWTAuth\Exceptions\JWTException;
-use Tymon\JWTAuth\Facades\JWTAuth;
 
 class UserController
 {
@@ -27,11 +27,15 @@ class UserController
 
     public function getUser(int $id)
     {
-        return response()->json(
-            User::with(['todos' => function ($query) {
-                $query->orderBy('id', 'DESC');
-            }])->find($id)
-        );
+        $user = User::with(['todos' => function ($query) {
+            $query->orderBy('id', 'DESC');
+        }])->find($id);
+
+        if (!$user) {
+            return response()->json(['message' => 'User not found'], 404);
+        }
+
+        return response()->json($user);
     }
 
     public function getCurrentUser()
@@ -79,9 +83,11 @@ class UserController
             return response()->json(['message' => 'User not found'], 404);
         }
 
-        $token = JWTAuth::claims([
+        // fromUser() merges the impersonated user's own claims, so the token
+        // carries *their* token version ("tv") and dies with their password.
+        $token = $user->issueJwt([
             'impersonator_id' => $admin->id,
-        ])->fromUser($user);
+        ]);
 
         return response()->json([
             'token' => $token,
@@ -91,17 +97,12 @@ class UserController
 
     public function stopImpersonation(Request $request)
     {
-        try {
-            $payload = JWTAuth::parseToken()->getPayload();
-        } catch (JWTException $exception) {
-            return response()->json(['message' => 'Invalid token'], 400);
-        }
+        // Payload of the token already verified by the auth:api middleware.
+        $impersonatorId = get_impersonator_id();
 
-        if (!$payload->has('impersonator_id')) {
+        if (!$impersonatorId) {
             return response()->json(['message' => 'You are not impersonating any user'], 400);
         }
-
-        $impersonatorId = $payload->get('impersonator_id');
 
         $impersonator = User::find($impersonatorId);
 
@@ -109,20 +110,26 @@ class UserController
             return response()->json(['message' => 'Original user not found'], 404);
         }
 
-        $token = JWTAuth::fromUser($impersonator);
+        // The admin may have been demoted while impersonating.
+        if (!$impersonator->is_admin) {
+            return response()->json(['message' => 'Unauthorized: Admin access only'], 403);
+        }
+
+        // Fresh token for the admin, carrying the admin's current token version.
+        $token = $impersonator->issueJwt();
+
+        // The impersonation token must not be reusable once stopped.
+        try {
+            auth('api')->invalidate();
+        } catch (JWTException $exception) {
+            // Blacklist unavailable: the token still expires on its own.
+        }
 
         return response()->json(['token' => $token]);
     }
 
-    public function createUser(Request $request)
+    public function createUser(PostUserRequest $request)
     {
-        // Validate the incoming request
-        $request->validate([
-            'email' => 'required|email|unique:users,email',
-            'name' => 'required|string|max:255',
-            'password' => 'required|string|min:8',
-        ]);
-
         // Create the user using Eloquent
         $user = new User();
         $user->email = $request->email;
@@ -141,12 +148,17 @@ class UserController
 
     public function updateUser(PutUserRequest $request, int $id)
     {
-        $params = json_decode($request->getContent(), true);
-
         $user = User::find($id);
-        $user->name = $params['user']['name'];
-        $user->update();
+
+        if (!$user) {
+            return response()->json(['message' => 'User not found'], 404);
+        }
+
+        $user->name = $request->validated('user.name');
+        $user->save();
         $user->refresh();
+
+        return response()->json($user);
     }
 
     public function uploadAvatar(Request $request)
@@ -171,7 +183,8 @@ class UserController
             'new_password' => 'required|string|min:8|confirmed',
         ]);
 
-        $user = auth()->user(); // Retrieve the authenticated user
+        /** @var User $user */
+        $user = auth('api')->user();
 
         // Check if the provided current password matches the stored password
         if (!Hash::check($request->current_password, $user->password)) {
@@ -180,12 +193,18 @@ class UserController
             ]);
         }
 
-        // Update the user's password
+        // Update the user's password and revoke every token issued so far.
         $user->password = Hash::make($request->new_password);
+        $user->bumpTokenVersion();
         $user->save();
+
+        // New token (new "tv") so the current session keeps working.
+        $impersonatorId = get_impersonator_id();
+        $token = $user->issueJwt($impersonatorId ? ['impersonator_id' => $impersonatorId] : []);
 
         return response()->json([
             'message' => 'Password updated successfully',
+            'token' => $token,
         ], 200);
     }
 }
