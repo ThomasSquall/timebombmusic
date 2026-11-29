@@ -11,7 +11,7 @@ export const LoginGuard = ({
   children,
 }: LoginGuardProps): React.ReactElement => {
   const location = useLocation();
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
 
   if (loading) {
     return <></>;
@@ -21,6 +21,15 @@ export const LoginGuard = ({
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
-  return <><Freshchat isAuthenticated={isAuthenticated} />{children}</>;
+  // Keyed by user id: when the session identity changes (start/stop
+  // impersonation) every protected page remounts, so user-scoped state
+  // (todos, analytics, chat threads and subscriptions) is reloaded instead of
+  // showing the previous user's data.
+  return (
+    <React.Fragment key={user?.id ?? "anonymous"}>
+      <Freshchat isAuthenticated={isAuthenticated} />
+      {children}
+    </React.Fragment>
+  );
 };
 export default LoginGuard;

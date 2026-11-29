@@ -19,6 +19,7 @@ export interface Message {
   content_type: string;
   created_at: number;
   author_id: string;
+  thread_id?: string | number;
 }
 
 export interface Participant {

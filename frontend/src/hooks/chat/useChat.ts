@@ -30,6 +30,16 @@ export const useChat = (): UseChatReturnType => {
         return current;
       }
 
+      // A message sent (or broadcast) for another thread must not end up in
+      // the one currently open, e.g. after switching threads mid-request.
+      if (
+        message.thread_id !== undefined &&
+        message.thread_id !== null &&
+        String(message.thread_id) !== String(current.id)
+      ) {
+        return current;
+      }
+
       const messages = current.messages ?? [];
       if (messages.some((m) => "" + m.id === "" + message.id)) {
         return current;
