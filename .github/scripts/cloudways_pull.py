@@ -32,7 +32,7 @@ import urllib.request
 
 API = "https://api.cloudways.com/api/v1"
 POLL_INTERVAL_S = 5
-POLL_TIMEOUT_S = 300
+POLL_TIMEOUT_S = 600
 FALLBACK_WAIT_S = 30
 
 
@@ -111,8 +111,32 @@ def error_text(payload: dict) -> str:
     return details
 
 
+FAILED_STATES = {"failed", "failure", "error", "errored", "cancelled", "canceled"}
+DONE_STATES = {"completed", "complete", "success", "succeeded", "done", "finished"}
+
+
+def state_of(operation: dict) -> str:
+    return str(operation.get("status", "")).strip().lower()
+
+
 def completed(operation: dict) -> bool:
-    return str(operation.get("is_completed", "")).strip().lower() in {"1", "true"}
+    flag = str(operation.get("is_completed", "")).strip().lower() in {"1", "true"}
+    return flag or state_of(operation) in DONE_STATES or state_of(operation) in FAILED_STATES
+
+
+def failed(operation: dict) -> bool:
+    return state_of(operation) in FAILED_STATES or state_of(operation) == "0"
+
+
+def describe(operation: dict, limit: int = 400) -> str:
+    """One redacted line with the operation's scalar fields, for the logs."""
+    parts = []
+    for key in sorted(operation):
+        value = operation[key]
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            parts.append(f"{key}={value}")
+    text = redact(" ".join(", ".join(parts).split()))
+    return (text[:limit] + "…") if len(text) > limit else (text or "no fields")
 
 
 def legacy_token(email: str, api_key: str) -> str | None:
@@ -190,6 +214,8 @@ def main() -> int:
         return 0
 
     deadline = time.monotonic() + POLL_TIMEOUT_S
+    last_seen = None
+    operation = None
     while time.monotonic() < deadline:
         time.sleep(POLL_INTERVAL_S)
         status, payload = request("GET", f"/operation/{operation_id}", token=token)
@@ -203,14 +229,23 @@ def main() -> int:
             time.sleep(FALLBACK_WAIT_S)
             return 0
 
+        summary = describe(operation)
+        if summary != last_seen:
+            print(f"Pull status: {summary}")
+            last_seen = summary
+
         if completed(operation):
-            if str(operation.get("status", "")).strip().lower() in {"failed", "error", "0"}:
+            if failed(operation):
                 print(f"::error::Cloudways git pull failed: {error_text(operation)}")
                 return 1
             print("Cloudways git pull completed.")
             return 0
 
-    print(f"::error::Cloudways git pull did not finish within {POLL_TIMEOUT_S}s.")
+    print(
+        f"::error::Cloudways git pull did not finish within {POLL_TIMEOUT_S}s. "
+        f"Last status: {describe(operation) if operation else 'unknown'}. "
+        "Check the app's Deployment via Git page in Cloudways."
+    )
     return 1
 
 
