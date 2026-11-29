@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\Route;
 |
 */
 
-Route::group(['middleware' => 'auth:api'], function () {
+Route::group(['middleware' => ['auth:api', 'throttle:120,1,api']], function () {
     Route::post('logout', [AuthController::class, 'logout'])->name('logout');
 
     Route::put('user/change-password', [UserController::class, 'changePassword'])->name('changePassword');
@@ -50,7 +50,7 @@ Route::group(['middleware' => 'auth:api'], function () {
     Route::get('dashboard/days/count', [DashboardController::class, 'getTodosDaysCount'])->name('getTodosDaysCount');
 });
 
-Route::group(['middleware' => ['auth:api', 'is_admin']], function () {
+Route::group(['middleware' => ['auth:api', 'throttle:120,1,api', 'is_admin']], function () {
     Route::post('user', [UserController::class, 'createUser'])->name('creteUser');
     Route::get('user/all', [UserController::class, 'getAllUsers'])->name('getAllUsers');
     Route::get('user/{id}', [UserController::class, 'getUser'])->name('getUser');
@@ -59,8 +59,9 @@ Route::group(['middleware' => ['auth:api', 'is_admin']], function () {
     Route::get('todos/all', [TodoController::class, 'getAllTodos'])->name('getAllTodos');
 });
 
-Route::post('login', [AuthController::class, 'login'])->name('login');
-Route::middleware('throttle:5,1')->group(function () {
+// Each limiter has its own prefix so the counters don't add up to each other.
+Route::post('login', [AuthController::class, 'login'])->middleware('throttle:10,1,login')->name('login');
+Route::middleware('throttle:5,1,password')->group(function () {
     Route::post('password/forgot', [PasswordResetController::class, 'sendResetLink'])->name('password.email');
     Route::post('password/reset', [PasswordResetController::class, 'reset'])->name('password.update');
 });

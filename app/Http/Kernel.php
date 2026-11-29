@@ -41,7 +41,8 @@ class Kernel extends HttpKernel
 
         'api' => [
             // \Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class,
-            // \Illuminate\Routing\Middleware\ThrottleRequests::class.':api',
+            // General rate limit is applied per authenticated user in routes/api.php
+            // (keying by IP would make every user share one counter behind a proxy).
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
         ],
     ];
