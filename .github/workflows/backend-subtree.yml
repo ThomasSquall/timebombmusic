@@ -1,4 +1,4 @@
-name: Build Backend Subtree
+name: Deploy Backend
 
 permissions:
   contents: write
@@ -10,7 +10,7 @@ on:
     paths:
       - backend/**
       - .github/workflows/backend-subtree.yml
-      - .github/scripts/**
+      - .github/scripts/merge_env.py
   workflow_dispatch:
 
 jobs:
@@ -40,49 +40,30 @@ jobs:
         run: |
           git push origin deploy-backend --force
 
-  pull-backend:
-    name: Pull deploy-backend on Cloudways
-    needs: split-backend
+  deploy-backend:
+    name: Deploy backend over SSH
     runs-on: ubuntu-latest
+    # One deploy at a time: a second push waits instead of syncing in parallel.
+    concurrency:
+      group: backend-deploy
+      cancel-in-progress: false
+    env:
+      SFTP_HOST: ${{ secrets.BACKEND_SFTP_HOST || secrets.SFTP_HOST }}
+      SFTP_PORT: ${{ secrets.BACKEND_SFTP_PORT || secrets.SFTP_PORT || '22' }}
+      SFTP_USERNAME: ${{ secrets.BACKEND_SFTP_USERNAME || secrets.SFTP_USERNAME }}
+      SSHPASS: ${{ secrets.BACKEND_SFTP_PASSWORD || secrets.SFTP_PASSWORD }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Trigger Cloudways git pull
+      - name: Install SSH tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass rsync >/dev/null
+
+      # The repo is public: every step discards raw ssh/sftp output and masks server
+      # paths, so nothing about the server layout reaches the logs.
+      - name: Update keys in the server .env over SFTP
         env:
-          # Cloudways Access Token (Limited Access: Git pull + operation status).
-          CLOUDWAYS_ACCESS_TOKEN: ${{ secrets.CLOUDWAYS_ACCESS_TOKEN }}
-          # Legacy fallback, only if no access token is set (API keys are end-of-life).
-          CLOUDWAYS_EMAIL: ${{ secrets.CLOUDWAYS_EMAIL }}
-          CLOUDWAYS_API_KEY: ${{ secrets.CLOUDWAYS_API_KEY }}
-          CLOUDWAYS_SERVER_ID: ${{ secrets.CLOUDWAYS_SERVER_ID }}
-          CLOUDWAYS_APP_ID: ${{ secrets.CLOUDWAYS_APP_ID }}
-          # Must match "Deployment Path" on the app's Deployment via Git page: with an
-          # empty path Cloudways deploys to the app root and the pull fails.
-          CLOUDWAYS_DEPLOY_PATH: ${{ secrets.CLOUDWAYS_DEPLOY_PATH || 'public_html/' }}
-          CLOUDWAYS_BRANCH: deploy-backend
-        run: python3 -I .github/scripts/cloudways_pull.py
-
-  sync-env:
-    name: Sync mail settings into the server .env
-    # After the pull, so the cache clear below also picks up the new routes.
-    # Runs even when the pull fails: APP_DEBUG=false and the mail settings must
-    # reach the server anyway (the failed pull still fails the workflow).
-    needs: pull-backend
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v3
-
-      - name: Update keys in the Cloudways .env over SFTP
-        env:
-          SFTP_HOST: ${{ secrets.BACKEND_SFTP_HOST || secrets.SFTP_HOST }}
-          SFTP_PORT: ${{ secrets.BACKEND_SFTP_PORT || secrets.SFTP_PORT || '22' }}
-          SFTP_USERNAME: ${{ secrets.BACKEND_SFTP_USERNAME || secrets.SFTP_USERNAME }}
-          SSHPASS: ${{ secrets.BACKEND_SFTP_PASSWORD || secrets.SFTP_PASSWORD }}
           # Backend .env on the server: applications/<folder>/public_html/.env
           # (relative to the SFTP home) or an absolute path; the folder also works.
           ENV_PATH: ${{ secrets.BACKEND_ENV_PATH }}
@@ -106,8 +87,6 @@ jobs:
             echo "::error::Secret BACKEND_ENV_PATH is not set (absolute path of the backend .env on Cloudways)."
             exit 1
           fi
-
-          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass >/dev/null
 
           ssh_opts=(-oBatchMode=no -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile="$RUNNER_TEMP/known_hosts")
           run_sftp() { sshpass -e sftp "${ssh_opts[@]}" -P "$SFTP_PORT" -b - "$SFTP_USERNAME@$SFTP_HOST"; }
@@ -175,24 +154,102 @@ jobs:
 
           if cmp -s "$current" "$updated"; then
             echo "Server .env already up to date."
-            exit 0
-          fi
-
-          if ! printf 'put "%s" "%s.ci-backup"\nput "%s" "%s"\n' \
+          elif printf 'put "%s" "%s.ci-backup"\nput "%s" "%s"\n' \
               "$current" "$resolved" "$updated" "$resolved" | run_sftp >/dev/null 2>&1; then
+            echo "Server .env updated (previous version saved as .env.ci-backup)."
+          else
             echo "::error::Could not upload the updated .env."
             exit 1
           fi
-          echo "Server .env updated (previous version saved as .env.ci-backup)."
+          rm -f "$current" "$updated"
 
-          # Drop cached config/routes/views so Laravel reads the new values and
-          # newly deployed routes (a stale route cache answers 404). Needs SSH, not just SFTP.
-          app_dir="$(dirname "$resolved")"
-          if sshpass -e ssh "${ssh_opts[@]}" -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" \
-              "cd '$app_dir' && php artisan optimize:clear" >/dev/null 2>&1; then
-            echo "Laravel caches cleared (config, routes, views)."
-          else
-            echo "::warning::Could not run 'php artisan optimize:clear' over SSH. Clear the caches from Cloudways."
+          # Later steps work in the application folder (the one holding .env/artisan).
+          echo "APP_DIR=$(dirname "$resolved")" >> "$GITHUB_ENV"
+
+
+      - name: Sync backend code with rsync
+        run: |
+          set -euo pipefail
+          ssh_cmd="ssh -oBatchMode=no -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile=$RUNNER_TEMP/known_hosts -p $SFTP_PORT"
+          remote="$SFTP_USERNAME@$SFTP_HOST"
+
+          if ! sshpass -e $ssh_cmd "$remote" "command -v rsync" >/dev/null 2>&1; then
+            echo "::error::rsync is not available on the server."
+            exit 1
           fi
 
-          rm -f "$current" "$updated"
+          # vendor/ only needs updating when the *production* packages change (dev-only
+          # changes, e.g. test tools, don't matter on the server). Compare a hash of the
+          # lock's "packages" section, computed by PHP on both sides, before rsync
+          # overwrites the server's composer.lock.
+          prod_hash='echo md5(json_encode(json_decode(file_get_contents("composer.lock"), true)["packages"] ?? []));'
+          server_hash="$(sshpass -e $ssh_cmd "$remote" "cd '$APP_DIR' && php -r '$prod_hash'" 2>/dev/null || true)"
+          local_hash="$(cd backend && php -r "$prod_hash")"
+          if [ "$server_hash" != "$local_hash" ]; then
+            echo "Production composer packages changed: vendor/ will be updated."
+            echo "COMPOSER_CHANGED=1" >> "$GITHUB_ENV"
+          else
+            echo "Production composer packages unchanged: vendor/ left as it is."
+          fi
+
+          # Code only: server state (.env, storage, vendor, caches) is never touched,
+          # and nothing is deleted on the server.
+          rsync_args=(
+            -rlz --checksum --omit-dir-times --no-perms --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r
+            --exclude=/.env '--exclude=/.env.*' --exclude=/.git
+            --exclude=/storage/ --exclude=/vendor/ --exclude=/bootstrap/cache/
+            --exclude=/public/storage --exclude=/public/hot --exclude=/node_modules/
+            --exclude=/tests/ --exclude=/phpunit.xml --exclude=/.phpunit.cache/
+            -e "sshpass -e $ssh_cmd"
+          )
+
+          changes="$RUNNER_TEMP/rsync-changes.txt"
+          if ! rsync "${rsync_args[@]}" --itemize-changes backend/ "$remote:$APP_DIR/" > "$changes" 2>"$RUNNER_TEMP/rsync-errors.txt"; then
+            echo "::error::rsync failed ($(wc -l < "$RUNNER_TEMP/rsync-errors.txt") error lines, output hidden because it may contain server paths)."
+            exit 1
+          fi
+          # Repository file names only (the repo is public), one per changed file.
+          updated=$(grep -c '^<f' "$changes" || true)
+          echo "Backend code synced: $updated file(s) updated."
+          grep '^<f' "$changes" | awk '{print "  " $2}' | head -100 || true
+
+      - name: Install composer dependencies if composer.lock changed
+        if: env.COMPOSER_CHANGED == '1'
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/composer.log"
+          if sshpass -e ssh -oBatchMode=no -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+              -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" \
+              "cd '$APP_DIR' && composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-progress" \
+              > "$log" 2>&1; then
+            echo "composer install completed."
+          else
+            echo "::error::composer install failed on the server; vendor/ was left as it was."
+            grep -E "Problem|requires|Your requirements" "$log" | head -15 || true
+            exit 1
+          fi
+
+      - name: Run migrations and clear caches
+        run: |
+          set -euo pipefail
+          run_artisan() {
+            sshpass -e ssh -oBatchMode=no -oStrictHostKeyChecking=accept-new -oUserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+              -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" "cd '$APP_DIR' && php artisan $1" 2>&1
+          }
+
+          if out="$(run_artisan "migrate --force --no-interaction")"; then
+            echo "Migrations:"
+            # Migration names come from the repo; skip anything that looks like a path.
+            printf '%s\n' "$out" | grep -v '/' | sed 's/^/  /' | head -40
+          else
+            echo "::error::php artisan migrate failed."
+            printf '%s\n' "$out" | grep -v '/' | tail -15
+            exit 1
+          fi
+
+          if run_artisan "optimize:clear" >/dev/null; then
+            echo "Laravel caches cleared (config, routes, views)."
+          else
+            echo "::error::Could not run php artisan optimize:clear."
+            exit 1
+          fi
