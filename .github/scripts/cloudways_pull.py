@@ -13,7 +13,8 @@ Authentication, from environment variables (GitHub secrets):
   CLOUDWAYS_EMAIL + CLOUDWAYS_API_KEY, exchanged at POST /oauth/access_token.
 
 Other configuration: CLOUDWAYS_SERVER_ID, CLOUDWAYS_APP_ID,
-  CLOUDWAYS_BRANCH (default: deploy-backend), CLOUDWAYS_DEPLOY_PATH (optional).
+  CLOUDWAYS_BRANCH (default: deploy-backend),
+  CLOUDWAYS_DEPLOY_PATH (default: public_html/, the path set in the Cloudways panel).
 
 If the credentials are missing the script prints a warning and exits 0, so the
 workflow keeps working until the secrets are configured. Nothing secret is ever
@@ -165,7 +166,7 @@ def main() -> int:
     server_id = os.environ.get("CLOUDWAYS_SERVER_ID", "").strip()
     app_id = os.environ.get("CLOUDWAYS_APP_ID", "").strip()
     branch = os.environ.get("CLOUDWAYS_BRANCH", "").strip() or "deploy-backend"
-    deploy_path = os.environ.get("CLOUDWAYS_DEPLOY_PATH", "").strip()
+    deploy_path = os.environ.get("CLOUDWAYS_DEPLOY_PATH", "").strip() or "public_html/"
 
     SECRETS.extend([access_token, api_key, email])
     has_credentials = bool(access_token) or bool(email and api_key)

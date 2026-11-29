@@ -58,7 +58,9 @@ jobs:
           CLOUDWAYS_API_KEY: ${{ secrets.CLOUDWAYS_API_KEY }}
           CLOUDWAYS_SERVER_ID: ${{ secrets.CLOUDWAYS_SERVER_ID }}
           CLOUDWAYS_APP_ID: ${{ secrets.CLOUDWAYS_APP_ID }}
-          CLOUDWAYS_DEPLOY_PATH: ${{ secrets.CLOUDWAYS_DEPLOY_PATH }}
+          # Must match "Deployment Path" on the app's Deployment via Git page: with an
+          # empty path Cloudways deploys to the app root and the pull fails.
+          CLOUDWAYS_DEPLOY_PATH: ${{ secrets.CLOUDWAYS_DEPLOY_PATH || 'public_html/' }}
           CLOUDWAYS_BRANCH: deploy-backend
         run: python3 -I .github/scripts/cloudways_pull.py
 
