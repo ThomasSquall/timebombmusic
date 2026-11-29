@@ -106,8 +106,8 @@ jobs:
           SFTP_PORT: ${{ secrets.BACKEND_SFTP_PORT || secrets.SFTP_PORT || '22' }}
           SFTP_USERNAME: ${{ secrets.BACKEND_SFTP_USERNAME || secrets.SFTP_USERNAME }}
           SSHPASS: ${{ secrets.BACKEND_SFTP_PASSWORD || secrets.SFTP_PASSWORD }}
-          # Absolute path of the backend .env on the server,
-          # e.g. /home/master/applications/<app>/public_html/.env
+          # Backend .env on the server: applications/<folder>/public_html/.env
+          # (relative to the SFTP home) or an absolute path; the folder also works.
           ENV_PATH: ${{ secrets.BACKEND_ENV_PATH }}
           SYNC_KEYS: MAIL_MAILER,MAIL_HOST,MAIL_PORT,MAIL_ENCRYPTION,MAIL_USERNAME,MAIL_PASSWORD,MAIL_FROM_ADDRESS,MAIL_FROM_NAME,FRONTEND_URL
           MAIL_MAILER: ${{ secrets.MAIL_MAILER || 'smtp' }}
@@ -135,29 +135,61 @@ jobs:
           current="$RUNNER_TEMP/server.env"
           updated="$RUNNER_TEMP/updated.env"
 
-          # True when a single sftp command succeeds. Output is discarded: the repo
-          # is public, so server paths must never reach the logs.
+          # True when a single sftp command succeeds. Output is always discarded and
+          # derived paths are masked: the repo is public, so server paths must never
+          # reach the logs.
           sftp_ok() { printf '%s\n' "$1" | run_sftp >/dev/null 2>&1; }
           yes_no() { if sftp_ok "$1"; then echo yes; else echo no; fi; }
+          mask() { [ "${#1}" -gt 3 ] && echo "::add-mask::$1"; return 0; }
 
-          # Accept the application folder as well as the .env file itself.
-          if sftp_ok "cd \"$ENV_PATH\""; then
-            ENV_PATH="${ENV_PATH%/}/.env"
-            echo "BACKEND_ENV_PATH is a folder: using the .env inside it."
+          # Accept the .env file or its folder, given either as an absolute path or
+          # as "applications/<folder>/public_html[/.env]" relative to the SFTP home
+          # (the Cloudways master home is not always /home/master).
+          rel=""
+          folder=""
+          case "$ENV_PATH" in
+            applications/*) rel="$ENV_PATH" ;;
+            */applications/*) rel="applications/${ENV_PATH#*/applications/}" ;;
+          esac
+          if [ -n "$rel" ]; then
+            folder="${rel#applications/}"
+            folder="${folder%%/*}"
           fi
+          mask "$rel"; mask "$folder"; mask "$(dirname "$ENV_PATH")"
 
-          if ! sftp_ok "get \"$ENV_PATH\" \"$current\""; then
+          resolved=""
+          for candidate in "$ENV_PATH" "$rel" "${folder:+applications/$folder/public_html}"; do
+            [ -n "$candidate" ] || continue
+            if sftp_ok "cd \"$candidate\""; then
+              candidate="${candidate%/}/.env"
+            fi
+            mask "$candidate"
+            if sftp_ok "ls \"$candidate\""; then
+              resolved="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$resolved" ] || ! sftp_ok "get \"$resolved\" \"$current\""; then
             echo "::error::No .env found at BACKEND_ENV_PATH for this SFTP user."
             echo "Diagnostics (yes/no only, paths are not printed):"
             case "$ENV_PATH" in /*) abs=yes ;; *) abs=no ;; esac
             echo "- BACKEND_ENV_PATH starts with /: $abs"
+            echo "- BACKEND_ENV_PATH contains applications/<folder>: $([ -n "$folder" ] && echo yes || echo no)"
             echo "- its parent folder is visible to this SFTP user: $(yes_no "cd \"$(dirname "$ENV_PATH")\"")"
             echo "- this SFTP user sees an applications/ folder (Cloudways master user): $(yes_no 'cd applications')"
             echo "- this SFTP user sees public_html/ in its home (single-application user): $(yes_no 'cd public_html')"
-            echo "If the parent folder is not visible and this is a single-application user, set"
-            echo "BACKEND_SFTP_USERNAME / BACKEND_SFTP_PASSWORD to the Cloudways master credentials."
+            if [ -n "$folder" ]; then
+              echo "- applications/<folder> exists: $(yes_no "cd \"applications/$folder\"")"
+              echo "- applications/<folder>/public_html exists: $(yes_no "cd \"applications/$folder/public_html\"")"
+              echo "- applications/<folder>/public_html/artisan exists (Laravel app): $(yes_no "ls \"applications/$folder/public_html/artisan\"")"
+              echo "- applications/<folder>/public_html/.env exists: $(yes_no "ls \"applications/$folder/public_html/.env\"")"
+            fi
+            echo "Set BACKEND_ENV_PATH to applications/<folder>/public_html/.env, where <folder> is the"
+            echo "backend app's folder (Cloudways > Application > Application Settings > Folder)."
             exit 1
           fi
+          echo "Found the backend .env."
 
           python3 .github/scripts/merge_env.py "$current" "$updated"
 
@@ -166,14 +198,19 @@ jobs:
             exit 0
           fi
 
-          printf 'put "%s" "%s.ci-backup"\nput "%s" "%s"\n' \
-            "$current" "$ENV_PATH" "$updated" "$ENV_PATH" | run_sftp
+          if ! printf 'put "%s" "%s.ci-backup"\nput "%s" "%s"\n' \
+              "$current" "$resolved" "$updated" "$resolved" | run_sftp >/dev/null 2>&1; then
+            echo "::error::Could not upload the updated .env."
+            exit 1
+          fi
           echo "Server .env updated (previous version saved as .env.ci-backup)."
 
           # Drop cached config so Laravel reads the new values. Needs SSH, not just SFTP.
-          app_dir="$(dirname "$ENV_PATH")"
-          if ! sshpass -e ssh "${ssh_opts[@]}" -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" \
-              "cd '$app_dir' && php artisan config:clear"; then
+          app_dir="$(dirname "$resolved")"
+          if sshpass -e ssh "${ssh_opts[@]}" -p "$SFTP_PORT" "$SFTP_USERNAME@$SFTP_HOST" \
+              "cd '$app_dir' && php artisan config:clear" >/dev/null 2>&1; then
+            echo "Laravel config cache cleared."
+          else
             echo "::warning::Could not run 'php artisan config:clear' over SSH. If config is cached, clear it from Cloudways."
           fi
 
