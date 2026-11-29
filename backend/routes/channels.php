@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\Thread;
 use Illuminate\Support\Facades\Broadcast;
 
 /*
@@ -13,7 +14,8 @@ use Illuminate\Support\Facades\Broadcast;
 |
 */
 
+// private-thread.{id}: only participants of the thread may subscribe.
+// The JWT ("api") guard is used explicitly so authorization doesn't depend on the default guard.
 Broadcast::channel('thread.{id}', function ($user, $id) {
-    $thread = \App\Models\Thread::findOrFail($id);
-    return true;
-});
+    return $user !== null && Thread::userParticipates($id, $user->getAuthIdentifier());
+}, ['guards' => ['api']]);

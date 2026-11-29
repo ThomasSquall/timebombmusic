@@ -1,51 +1,56 @@
 <?php
 
-function jwt_decode($token) {
-    return json_decode(base64_decode(str_replace('_', '/', str_replace('-','+',explode('.', $token)[1]))), true);
-}
+/*
+ * Helpers around the authenticated API user.
+ *
+ * Everything here goes through the "api" JWT guard, so the token signature,
+ * expiry and blacklist are always verified. Never decode the bearer token by
+ * hand: an unverified payload can be forged by anyone.
+ */
 
+/**
+ * Verified JWT payload of the current request as an array ([] when the
+ * request carries no valid token).
+ */
 function get_jwt_payload(): array {
-    $header = $_SERVER['HTTP_AUTHORIZATION'] ?? null;
+    try {
+        if (!auth('api')->check()) {
+            return [];
+        }
 
-    if (!$header) {
+        return auth('api')->payload()->toArray();
+    } catch (\Throwable $e) {
         return [];
     }
-
-    $parts = explode(' ', $header);
-
-    if (count($parts) < 2 || strtolower($parts[0]) !== 'bearer') {
-        return [];
-    }
-
-    $token = $parts[1];
-
-    if (!$token) {
-        return [];
-    }
-
-    return jwt_decode($token) ?? [];
 }
 
 function get_user_id() {
-    $user_info = get_jwt_payload();
+    $user = get_user_by_auth_header();
 
-    return $user_info['sub'] ?? null;
+    return $user?->getKey();
 }
 
 function get_impersonator_id() {
-    $payload = get_jwt_payload();
+    try {
+        if (!auth('api')->check()) {
+            return null;
+        }
 
-    return $payload['impersonator_id'] ?? null;
-}
-
-function get_user_by_auth_header() {
-    $user_id = get_user_id();
-
-    if (!$user_id) {
+        return auth('api')->payload()->get('impersonator_id');
+    } catch (\Throwable $e) {
         return null;
     }
+}
 
-    $user = \App\Models\User::firstWhere('id', $user_id);
-
-    return $user;
+/**
+ * The user authenticated by a verified JWT, or null.
+ *
+ * @return \App\Models\User|null
+ */
+function get_user_by_auth_header() {
+    try {
+        return auth('api')->user();
+    } catch (\Throwable $e) {
+        return null;
+    }
 }

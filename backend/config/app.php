@@ -73,6 +73,9 @@ return [
     |
     */
 
+    // Trusted reverse proxies: "*" or comma-separated IPs/CIDRs (see TrustProxies).
+    'trusted_proxies' => env('TRUSTED_PROXIES'),
+
     'timezone' => 'UTC',
 
     /*

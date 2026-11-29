@@ -5,31 +5,32 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use Illuminate\Contracts\Validation\ValidationRule;
-use Illuminate\Http\Request;
-use JetBrains\PhpStorm\ArrayShape;
+use Illuminate\Foundation\Http\FormRequest;
 
-class GetUserRequest extends Request
+class GetUserRequest extends FormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     *
-     * @return bool
-     */
     public function authorize(): bool
     {
         return true;
     }
 
     /**
-     * Get the validation rules that apply to the request.
-     *
+     * The id comes from the route (/user/{id}), so validate it from there.
+     */
+    protected function prepareForValidation(): void
+    {
+        if ($this->route('id') !== null) {
+            $this->merge(['id' => $this->route('id')]);
+        }
+    }
+
+    /**
      * @return array<string, ValidationRule|array|string>
      */
-    #[ArrayShape(['id' => "int"])]
     public function rules(): array
     {
         return [
-            'id' => 'required|int'
+            'id' => 'required|integer',
         ];
     }
 }

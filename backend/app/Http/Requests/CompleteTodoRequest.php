@@ -5,15 +5,17 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use Illuminate\Contracts\Validation\ValidationRule;
-use Illuminate\Http\Request;
-use JetBrains\PhpStorm\ArrayShape;
+use Illuminate\Contracts\Validation\Validator;
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\Exceptions\HttpResponseException;
 
-class CompleteTodoRequest extends Request
+/**
+ * PATCH /api/todo/complete/{todo}  body: { "completed": bool }
+ */
+class CompleteTodoRequest extends FormRequest
 {
     /**
-     * Determine if the user is authorized to make this request.
-     *
-     * @return bool
+     * Ownership/admin is checked in the controller (403 with the API error body).
      */
     public function authorize(): bool
     {
@@ -21,16 +23,17 @@ class CompleteTodoRequest extends Request
     }
 
     /**
-     * Get the validation rules that apply to the request.
-     *
      * @return array<string, ValidationRule|array|string>
      */
-    #[ArrayShape(['id' => "int", 'completed' => 'bool'])]
     public function rules(): array
     {
         return [
-            'id' => 'required|int',
-            'completed' => 'bool'
+            'completed' => 'required|boolean',
         ];
+    }
+
+    protected function failedValidation(Validator $validator): void
+    {
+        throw new HttpResponseException(UpdateTodoRequest::validationErrorResponse($validator));
     }
 }

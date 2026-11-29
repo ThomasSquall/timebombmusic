@@ -8,7 +8,7 @@ use App\Exceptions\ApiException;
 use Closure;
 use Illuminate\Contracts\Auth\Factory as Auth;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
+use Tymon\JWTAuth\JWTGuard;
 
 class Authenticate
 {
@@ -39,13 +39,43 @@ class Authenticate
      * @return mixed
      * @throws ApiException
      */
-    public function handle(Request $request, Closure $next, string $guard = null): mixed
+    public function handle(Request $request, Closure $next, ?string $guard = null): mixed
     {
-        if ($this->auth->guard($guard)->guest()) {
-            Log::info('Token:', ['token' => $request->header('Authorization')]);
+        $guardInstance = $this->auth->guard($guard);
+
+        if ($guardInstance->guest()) {
             throw new ApiException('Requires authentication', 401);
         }
 
+        // Make auth()->user() / $request->user() (and broadcast auth) resolve
+        // through this guard instead of the default "web" session guard.
+        $this->auth->shouldUse($guard);
+
+        if ($guardInstance instanceof JWTGuard && !$this->tokenVersionMatches($guardInstance)) {
+            throw new ApiException('Token has been revoked', 401);
+        }
+
         return $next($request);
+    }
+
+    /**
+     * A token is only valid if it was issued for the user's current token
+     * version (bumped on password change / reset).
+     */
+    private function tokenVersionMatches(JWTGuard $guard): bool
+    {
+        try {
+            $tokenVersion = (int) ($guard->payload()->get('tv') ?? 0);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        /** @var \App\Models\User|null $user */
+        $user = $guard->user();
+        $userVersion = $user && method_exists($user, 'currentTokenVersion')
+            ? $user->currentTokenVersion()
+            : 0;
+
+        return $tokenVersion === $userVersion;
     }
 }

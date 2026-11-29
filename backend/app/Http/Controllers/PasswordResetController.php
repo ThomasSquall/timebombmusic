@@ -56,6 +56,8 @@ class PasswordResetController extends Controller
             function (User $user, string $password) {
                 $user->password = Hash::make($password);
                 $user->setRememberToken(Str::random(60));
+                // Revoke every JWT issued with the old password.
+                $user->bumpTokenVersion();
                 $user->save();
 
                 event(new PasswordReset($user));

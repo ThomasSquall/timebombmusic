@@ -5,31 +5,44 @@ declare(strict_types=1);
 namespace App\Http\Requests;
 
 use Illuminate\Contracts\Validation\ValidationRule;
-use Illuminate\Http\Request;
-use JetBrains\PhpStorm\ArrayShape;
+use Illuminate\Contracts\Validation\Validator;
+use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\Exceptions\HttpResponseException;
 
-class PostThreadRequest extends Request
+class PostThreadRequest extends FormRequest
 {
-    /**
-     * Determine if the user is authorized to make this request.
-     *
-     * @return bool
-     */
+    public const MAX_PARTICIPANTS = 20;
+
     public function authorize(): bool
     {
-        return true;
+        return auth('api')->user() !== null;
     }
 
     /**
-     * Get the validation rules that apply to the request.
+     * participants: ids of the OTHER users to start the thread with (the current user is added automatically).
      *
      * @return array<string, ValidationRule|array|string>
      */
-    #[ArrayShape(['participants' => "array"])]
     public function rules(): array
     {
         return [
-            'participants' => 'required|array',
+            'participants' => ['required', 'array', 'min:1', 'max:' . self::MAX_PARTICIPANTS],
+            'participants.*' => ['required', 'integer', 'distinct', 'exists:users,id'],
         ];
+    }
+
+    protected function failedAuthorization(): void
+    {
+        throw new HttpResponseException(response()->json([
+            'message' => 'Requires authentication',
+        ], 401));
+    }
+
+    protected function failedValidation(Validator $validator): void
+    {
+        throw new HttpResponseException(response()->json([
+            'message' => $validator->errors()->first(),
+            'errors' => $validator->errors(),
+        ], 422));
     }
 }
