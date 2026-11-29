@@ -65,7 +65,10 @@ jobs:
   sync-env:
     name: Sync mail settings into the server .env
     # After the pull, so the cache clear below also picks up the new routes.
+    # Runs even when the pull fails: APP_DEBUG=false and the mail settings must
+    # reach the server anyway (the failed pull still fails the workflow).
     needs: pull-backend
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     steps:

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -35,10 +36,22 @@ POLL_TIMEOUT_S = 300
 FALLBACK_WAIT_S = 30
 
 
+# A browser-like client name: Cloudflare in front of the Cloudways API rejects
+# the default "Python-urllib/x.y" agent with a bare 403 HTML page.
+USER_AGENT = "Mozilla/5.0 (compatible; deploy-script/1.0; +https://github.com/features/actions)"
+
+# Values that must never appear in the logs, even inside an echoed response.
+SECRETS: list[str] = []
+
+# Summary of the last response, used to explain errors that carry no JSON.
+LAST_RESPONSE: dict = {}
+
+
 def request(method: str, path: str, body: dict | None = None, token: str | None = None) -> tuple[int, dict]:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(f"{API}{path}", data=data, method=method)
     req.add_header("Accept", "application/json")
+    req.add_header("User-Agent", USER_AGENT)
     if data is not None:
         req.add_header("Content-Type", "application/json")
     if token:
@@ -46,27 +59,56 @@ def request(method: str, path: str, body: dict | None = None, token: str | None 
 
     try:
         with urllib.request.urlopen(req, timeout=60) as res:
-            status, raw = res.status, res.read()
+            status, raw, headers = res.status, res.read(), res.headers
     except urllib.error.HTTPError as err:
-        status, raw = err.code, err.read()
+        status, raw, headers = err.code, err.read(), err.headers
     except urllib.error.URLError as err:
         print(f"::error::Cloudways API unreachable ({path}): {err.reason}")
         sys.exit(1)
 
+    text = raw.decode("utf-8", errors="replace")
+    LAST_RESPONSE.clear()
+    LAST_RESPONSE.update(
+        path=path,
+        text=text,
+        content_type=(headers.get("Content-Type") or "") if headers else "",
+        cloudflare=bool(headers and (headers.get("CF-RAY") or "cloudflare" in (headers.get("Server") or "").lower())),
+    )
+
     try:
-        payload = json.loads(raw.decode() or "{}")
+        payload = json.loads(text or "{}")
     except ValueError:
         payload = {}
 
     return status, payload if isinstance(payload, dict) else {}
 
 
+def redact(text: str) -> str:
+    for secret in SECRETS:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def response_snippet(limit: int = 300) -> str:
+    """A short, secret-free, single-line view of the last response body."""
+    text = LAST_RESPONSE.get("text", "")
+    if "html" in LAST_RESPONSE.get("content_type", "").lower() or text.lstrip().startswith("<"):
+        title = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+        text = "HTML page" + (f" \"{title.group(1).strip()}\"" if title else "")
+    text = redact(" ".join(text.split()))
+    return (text[:limit] + "…") if len(text) > limit else (text or "empty body")
+
+
 def error_text(payload: dict) -> str:
     for key in ("error_description", "message", "error"):
         value = payload.get(key)
         if isinstance(value, str) and value:
-            return value
-    return "no details"
+            return redact(value)
+    details = f"response: {response_snippet()}"
+    if LAST_RESPONSE.get("cloudflare"):
+        details += " [answered by Cloudflare in front of the API, not by Cloudways itself]"
+    return details
 
 
 def completed(operation: dict) -> bool:
@@ -91,6 +133,7 @@ def main() -> int:
     branch = os.environ.get("CLOUDWAYS_BRANCH", "").strip() or "deploy-backend"
     deploy_path = os.environ.get("CLOUDWAYS_DEPLOY_PATH", "").strip()
 
+    SECRETS.extend([access_token, api_key, email])
     has_credentials = bool(access_token) or bool(email and api_key)
     missing = [
         name
@@ -113,6 +156,7 @@ def main() -> int:
     if not token:
         return 1
     print(f"::add-mask::{token}")
+    SECRETS.append(token)
 
     body = {"server_id": server_id, "app_id": app_id, "branch_name": branch}
     if deploy_path:
@@ -120,10 +164,18 @@ def main() -> int:
 
     status, payload = request("POST", "/git/pull", body, token)
     if status in (401, 403):
-        print(
-            f"::error::Cloudways refused the git pull (HTTP {status}): {error_text(payload)}. "
-            "Check that the Access Token is not expired and includes the Git pull endpoint."
-        )
+        if not payload and LAST_RESPONSE.get("cloudflare"):
+            hint = (
+                "Cloudflare blocked the request before it reached Cloudways, so this is not "
+                "a token problem: check the request's User-Agent / the runner's network."
+            )
+        else:
+            hint = (
+                "Check that the Access Token exists in Cloudways (API Integration), is not expired, "
+                "includes the Git pull endpoint, and that CLOUDWAYS_SERVER_ID / CLOUDWAYS_APP_ID "
+                "match the application."
+            )
+        print(f"::error::Cloudways refused the git pull (HTTP {status}): {error_text(payload)}. {hint}")
         return 1
     if status != 200 or payload.get("status") is False:
         print(f"::error::Cloudways git pull was rejected (HTTP {status}): {error_text(payload)}")
