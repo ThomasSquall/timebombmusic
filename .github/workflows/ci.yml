@@ -35,12 +35,17 @@ jobs:
           extensions: mbstring, pdo_sqlite, sqlite3
           coverage: none
 
+      # The .env must exist before composer install: its post-autoload-dump runs
+      # `artisan package:discover`, which boots AppServiceProvider and requires
+      # CLIENT_ORIGIN_URL / AUTH0_* to be set.
+      - name: Create .env from the example
+        run: cp .env.example .env
+
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
 
       - name: Prepare environment
         run: |
-          cp .env.example .env
           php artisan key:generate
           php artisan jwt:secret --force
 
