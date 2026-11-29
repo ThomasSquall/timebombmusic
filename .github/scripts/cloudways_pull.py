@@ -120,12 +120,22 @@ def state_of(operation: dict) -> str:
 
 
 def completed(operation: dict) -> bool:
-    flag = str(operation.get("is_completed", "")).strip().lower() in {"1", "true"}
+    flag = str(operation.get("is_completed", "")).strip().lower() in {"1", "true", "-1"}
     return flag or state_of(operation) in DONE_STATES or state_of(operation) in FAILED_STATES
 
 
+def completion_flag(operation: dict) -> str:
+    return str(operation.get("is_completed", "")).strip().lower()
+
+
 def failed(operation: dict) -> bool:
-    return state_of(operation) in FAILED_STATES or state_of(operation) == "0"
+    # Cloudways marks a failed operation with is_completed=-1
+    # (e.g. message "An unexpected error has occurred.").
+    return (
+        completion_flag(operation) == "-1"
+        or state_of(operation) in FAILED_STATES
+        or state_of(operation) == "0"
+    )
 
 
 def describe(operation: dict, limit: int = 400) -> str:
@@ -236,7 +246,11 @@ def main() -> int:
 
         if completed(operation):
             if failed(operation):
-                print(f"::error::Cloudways git pull failed: {error_text(operation)}")
+                print(
+                    f"::error::Cloudways git pull failed: {error_text(operation)} "
+                    "Open the app's Deployment via Git page in Cloudways: the repository, SSH "
+                    "deploy key, branch and deployment path must be configured there."
+                )
                 return 1
             print("Cloudways git pull completed.")
             return 0
