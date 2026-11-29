@@ -9,8 +9,31 @@ import {
   Alert,
   AlertColor,
 } from "@mui/material";
-import { changePassword } from "../../services/user.service";
+import {
+  ApiResponseWithStatus,
+  changePassword,
+} from "../../services/user.service";
 import { useAuth } from "../../contexts/jwt-provider";
+
+const getChangePasswordError = (response: ApiResponseWithStatus): string => {
+  const errors = response.validationErrors;
+  if (response.status === 422 && errors) {
+    if (errors.current_password?.length) {
+      return "La password corrente non è corretta.";
+    }
+    const first = Object.values(errors).flat()[0];
+    if (first) {
+      return first;
+    }
+  }
+  if (response.status === 401) {
+    return "Sessione scaduta: effettua di nuovo l'accesso.";
+  }
+  if (response.status === null) {
+    return "Impossibile contattare il server. Riprova.";
+  }
+  return response.error?.message ?? "Errore durante il cambio password.";
+};
 
 export const Profile: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -21,47 +44,68 @@ export const Profile: React.FC = () => {
   const [snackbarSeverity, setSnackbarSeverity] =
     useState<AlertColor>("success");
 
-  const { getAccessTokenSilently } = useAuth();
+  const [submitting, setSubmitting] = useState(false);
+
+  const { getAccessTokenSilently, setSessionToken } = useAuth();
+
+  const showMessage = (message: string, severity: AlertColor) => {
+    setSnackbarMessage(message);
+    setSnackbarSeverity(severity);
+    setSnackbarOpen(true);
+  };
 
   const handlePasswordChange = async () => {
-    if (!currentPassword || !newPassword || !confirmNewPassword) {
-      setSnackbarMessage("Tutti i campi sono obbligatori.");
-      setSnackbarSeverity("error");
-    } else if (newPassword !== confirmNewPassword) {
-      setSnackbarMessage("Le password non coincidono.");
-      setSnackbarSeverity("error");
-    } else {
-      try {
-        const accessToken = await getAccessTokenSilently();
-        // Replace 'your_access_token' with the real access token
-        const response = await changePassword({
-          accessToken,
-          currentPassword,
-          newPassword,
-          confirmNewPassword,
-        });
-
-        if (response.error) {
-          setSnackbarMessage(
-            `Errore durante il cambio password: ${JSON.stringify(
-              response.error
-            )}`
-          );
-          setSnackbarSeverity("error");
-        } else {
-          setSnackbarMessage("La password è stata cambiata con successo.");
-          setSnackbarSeverity("success");
-          // reset the fields
-          setCurrentPassword("");
-          setNewPassword("");
-          setConfirmNewPassword("");
-        }
-      } catch (err) {
-        setSnackbarMessage("Un errore è occorso durante il cambio password.");
-        setSnackbarSeverity("error");
-      }
+    if (submitting) {
+      return;
     }
-    setSnackbarOpen(true);
+    if (!currentPassword || !newPassword || !confirmNewPassword) {
+      showMessage("Tutti i campi sono obbligatori.", "error");
+      return;
+    }
+    if (newPassword.length < 8) {
+      showMessage("La nuova password deve contenere almeno 8 caratteri.", "error");
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      showMessage("Le password non coincidono.", "error");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const accessToken = await getAccessTokenSilently();
+      if (!accessToken) {
+        showMessage("Sessione scaduta: effettua di nuovo l'accesso.", "error");
+        return;
+      }
+
+      const response = await changePassword({
+        accessToken,
+        currentPassword,
+        newPassword,
+        confirmNewPassword,
+      });
+
+      if (response.error) {
+        showMessage(getChangePasswordError(response), "error");
+        return;
+      }
+
+      // The backend invalidates every older token and returns a fresh one.
+      const newToken = (response.data as { token?: string } | null)?.token;
+      if (newToken) {
+        await setSessionToken(newToken);
+      }
+
+      showMessage("La password è stata cambiata con successo.", "success");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+    } catch (err) {
+      showMessage("Un errore è occorso durante il cambio password.", "error");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -104,6 +148,7 @@ export const Profile: React.FC = () => {
               variant="contained"
               style={{ color: "white" }}
               onClick={handlePasswordChange}
+              disabled={submitting}
             >
               Cambia
             </Button>

@@ -26,6 +26,7 @@ import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { DesktopDatePicker } from "@mui/x-date-pickers";
 import { getInitials } from "utils/get-initials";
 import { useNavigate } from "react-router-dom";
+import { fromApiDate, toApiDate, toDate } from "utils/date";
 import { Trash as TrashIcon } from "icons/trash";
 
 interface UserTodosEditFormProps {
@@ -43,7 +44,7 @@ export const UserTodosEditForm: FC<UserTodosEditFormProps> = (props) => {
     initialValues: {
       name: todo?.name || "",
       notes: todo?.notes || "",
-      due_date: todo?.due_date || null,
+      due_date: (fromApiDate(todo?.due_date) as Date | null) ?? null,
       completed: todo?.completed || false,
       submit: null,
     },
@@ -52,36 +53,71 @@ export const UserTodosEditForm: FC<UserTodosEditFormProps> = (props) => {
       notes: Yup.string().max(255),
       due_date: todo
         ? Yup.date()
-        : Yup.date().min(new Date(), "La data deve essere futura"),
+        : Yup.date()
+            .nullable()
+            .test(
+              "not-in-the-past",
+              "La data non può essere nel passato",
+              (value) => {
+                const d = toDate(value);
+                if (!d) return true;
+                const today = new Date();
+                today.setHours(0, 0, 0, 0);
+                return d.getTime() >= today.getTime();
+              }
+            ),
       completed: Yup.boolean(),
     }),
     onSubmit: async (values, helpers): Promise<void> => {
       try {
         const accessToken = await getAccessTokenSilently();
 
+        const dueDate = toDate(values.due_date);
+        const due_date = dueDate ? toApiDate(dueDate) : undefined;
+
         if (todo) {
-          await updateTodo({
+          const { error } = await updateTodo({
             accessToken,
             id: todo.id,
             name: values.name,
             notes: values.notes,
-            due_date: (values.due_date as string) ?? null,
+            due_date,
             completed: values.completed,
           });
-          helpers.setStatus({ success: true });
           helpers.setSubmitting(false);
+
+          if (error) {
+            helpers.setStatus({ success: false });
+            toast.error(error.message);
+            return;
+          }
+
+          helpers.setStatus({ success: true });
           toast.success("Compito aggiornato correttamente!");
           navigate("/users/" + user.id);
         } else {
-          await createTodo({
+          if (!due_date) {
+            helpers.setSubmitting(false);
+            helpers.setFieldError("due_date", "La data è obbligatoria");
+            return;
+          }
+
+          const { error } = await createTodo({
             accessToken,
             name: values.name,
             notes: values.notes,
-            due_date: (values.due_date as string) ?? null,
+            due_date,
             user_id: user.id,
           });
-          helpers.setStatus({ success: true });
           helpers.setSubmitting(false);
+
+          if (error) {
+            helpers.setStatus({ success: false });
+            toast.error(error.message);
+            return;
+          }
+
+          helpers.setStatus({ success: true });
           toast.success("Compito creato correttamente!");
           navigate("/users/" + user.id);
         }
@@ -145,9 +181,9 @@ export const UserTodosEditForm: FC<UserTodosEditFormProps> = (props) => {
                   <DesktopDatePicker
                     label="Data di consegna"
                     onChange={(value) => {
-                      formik.setFieldValue("due_date", value as string);
+                      formik.setFieldValue("due_date", toDate(value));
                     }}
-                    inputFormat="MM/DD/YYYY"
+                    inputFormat="DD/MM/YYYY"
                     renderInput={(inputProps) => (
                       <TextField
                         error={Boolean(

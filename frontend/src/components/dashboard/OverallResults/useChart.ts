@@ -51,11 +51,9 @@ export const useChart = (): UseChartType => {
 
   const total = hundred + aboveFifty + belowFifty;
 
-  const chartSeries = [
-    (hundred / total) * 100 ?? 0,
-    (aboveFifty / total) * 100 ?? 0,
-    (belowFifty / total) * 100 ?? 0,
-  ];
+  const pct = (n: number): number => (total > 0 ? (n / total) * 100 : 0);
+
+  const chartSeries = [pct(hundred), pct(aboveFifty), pct(belowFifty)];
 
   return {
     chartOptions,

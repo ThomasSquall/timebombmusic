@@ -13,6 +13,7 @@ import { ChatSidebar } from "components/chat/ChatSidebar";
 import { ChatThread } from "components/chat/ChatThread";
 import { ChatAlt2 as ChatAlt2Icon } from "icons/chat-alt2";
 import { MenuAlt4 as MenuAlt4Icon } from "icons/menu-alt-4";
+import { ChatProvider } from "hooks/chat";
 import { useSearchParams } from "react-router-dom";
 
 const ChatInner = styled("div", {
@@ -44,7 +45,7 @@ const ChatInner = styled("div", {
 // one that contains /chat and one with a chat?threadId={{threadId}}
 // if threadId does not exist, it means that the chat is in compose mode
 
-export const Chat = (): React.ReactElement => {
+const ChatContent = (): React.ReactElement => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [searchParams] = useSearchParams();
@@ -156,5 +157,11 @@ export const Chat = (): React.ReactElement => {
     </Box>
   );
 };
+
+export const Chat = (): React.ReactElement => (
+  <ChatProvider>
+    <ChatContent />
+  </ChatProvider>
+);
 
 export default Chat;

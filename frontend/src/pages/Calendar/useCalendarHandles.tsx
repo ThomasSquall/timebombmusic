@@ -10,6 +10,8 @@ import { Theme, useMediaQuery } from "@mui/material";
 import { changeTodoDate, createTodo, deleteTodo } from "services/todos.service";
 import { useAuth } from "contexts/jwt-provider";
 import { useUser } from "hooks/user";
+import toast from "react-hot-toast";
+import { toApiDate } from "utils/date";
 
 interface Dialog {
   isOpen: boolean;
@@ -34,10 +36,10 @@ export type useCalendarHandlesReturn = {
     title: string;
     description: string;
     start: number;
-    user_id: number;
-  }) => Promise<void>;
+    user_id?: number;
+  }) => Promise<boolean>;
   handleRangeSelect: (arg: DateSelectArg) => void;
-  handleDelete: (id: string) => Promise<void>;
+  handleDelete: (id: string) => Promise<boolean>;
   handleEventSelect: (arg: EventClickArg) => void;
   handleEventResize: (arg: EventResizeDoneArg) => Promise<void>;
   handleEventDrop: (arg: EventDropArg) => Promise<void>;
@@ -124,25 +126,40 @@ export const useCalendarHandles = (): useCalendarHandlesReturn => {
       title: string;
       description: string;
       start: number;
-      user_id: number;
-    }): Promise<void> => {
+      user_id?: number;
+    }): Promise<boolean> => {
       if (!user?.is_admin) {
-        return;
+        return false;
       }
 
-      const accessToken = await getAccessTokenSilently();
+      try {
+        const accessToken = await getAccessTokenSilently();
 
-      await createTodo({
-        accessToken,
-        name: event.title ?? "",
-        notes: event.description,
-        due_date: `${event.start}` ?? Date.now(),
-        user_id: user.id,
-      });
+        const { error } = await createTodo({
+          accessToken,
+          name: event.title ?? "",
+          notes: event.description,
+          due_date: toApiDate(new Date(event.start ?? Date.now())),
+          // The calendar has no user picker: the todo is assigned to the
+          // explicit target user when given, otherwise to the logged admin.
+          user_id: event.user_id ?? user.id,
+        });
 
-      setDialog({
-        isOpen: true,
-      });
+        if (error) {
+          toast.error(error.message);
+          return false;
+        }
+
+        toast.success("Compito creato correttamente!");
+        setDialog({
+          isOpen: false,
+        });
+        return true;
+      } catch (err) {
+        console.error(err);
+        toast.error("Qualcosa è andato storto!");
+        return false;
+      }
     },
     [getAccessTokenSilently, user?.id, user?.is_admin],
   );
@@ -203,17 +220,29 @@ export const useCalendarHandles = (): useCalendarHandlesReturn => {
   );
 
   const handleDelete = useCallback(
-    async (id: string): Promise<void> => {
-      const accessToken = await getAccessTokenSilently();
+    async (id: string): Promise<boolean> => {
+      try {
+        const accessToken = await getAccessTokenSilently();
 
-      await deleteTodo({
-        accessToken,
-        id: parseInt(id),
-      });
+        const { error } = await deleteTodo({
+          accessToken,
+          id: parseInt(id),
+        });
 
-      setDialog({
-        isOpen: false,
-      });
+        if (error) {
+          toast.error(error.message);
+          return false;
+        }
+
+        setDialog({
+          isOpen: false,
+        });
+        return true;
+      } catch (err) {
+        console.error(err);
+        toast.error("Qualcosa è andato storto!");
+        return false;
+      }
     },
     [getAccessTokenSilently],
   );
@@ -221,19 +250,30 @@ export const useCalendarHandles = (): useCalendarHandlesReturn => {
   const handleEventDrop = useCallback(
     async (arg: EventDropArg): Promise<void> => {
       const { event } = arg;
-      const accessToken = await getAccessTokenSilently();
 
-      const date = new Date((event.start ?? "") as string);
+      if (!event.start) {
+        arg.revert();
+        return;
+      }
 
-      const formattedDate = date
-        .toLocaleDateString("it-IT")
-        .replace(/\//g, "/");
+      try {
+        const accessToken = await getAccessTokenSilently();
 
-      await changeTodoDate({
-        id: parseInt(event.id),
-        due_date: formattedDate,
-        accessToken,
-      });
+        const { error } = await changeTodoDate({
+          id: parseInt(event.id),
+          due_date: toApiDate(event.start),
+          accessToken,
+        });
+
+        if (error) {
+          arg.revert();
+          toast.error(error.message);
+        }
+      } catch (err) {
+        console.error(err);
+        arg.revert();
+        toast.error("Qualcosa è andato storto!");
+      }
     },
     [getAccessTokenSilently],
   );

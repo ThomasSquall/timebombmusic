@@ -5,7 +5,7 @@ import type { Message, Participant } from "types/Chat";
 import { ChatMessage } from "components/chat/ChatMessage";
 import { useUser } from "../../../hooks/user";
 import { User } from "../../../types/User";
-import { use } from "../../../hooks/use";
+import { useChatContext } from "../../../hooks/chat";
 
 interface ChatMessagesProps {
   messages: Message[];
@@ -18,7 +18,7 @@ export const ChatMessages: FC<ChatMessagesProps> = (props) => {
   // `const { user } = useAuth();`
   const user = useUser() as User;
 
-  const { thread } = use.useChat;
+  const { thread } = useChatContext();
   const messages = thread?.messages ?? [];
   const participants = thread?.participants ?? [];
 

@@ -7,21 +7,41 @@ import {
   Link,
   TextField,
 } from "@mui/material";
-import { Link as RouterLink, useLocation, useNavigate } from "react-router-dom";
+import {
+  Link as RouterLink,
+  Location,
+  Navigate,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { AuthLayout } from "components/layout/AuthLayout";
 import { useAuth } from "../../contexts/jwt-provider";
 import { useMounted } from "../../hooks/utils";
 import { useFormik } from "formik";
 import * as Yup from "yup";
 
+type LoginLocationState = {
+  passwordReset?: boolean;
+  from?: Partial<Location>;
+} | null;
+
+/** Where to go after login: the page LoginGuard bounced us from, or "/". */
+const getRedirectTarget = (state: LoginLocationState): string => {
+  const from = state?.from;
+  if (!from?.pathname || from.pathname === "/login") {
+    return "/";
+  }
+  return `${from.pathname}${from.search ?? ""}${from.hash ?? ""}`;
+};
+
 export const Login = (): React.ReactElement => {
   const isMounted = useMounted();
   const navigate = useNavigate();
   const location = useLocation();
-  const passwordReset = Boolean(
-    (location.state as { passwordReset?: boolean } | null)?.passwordReset
-  );
-  const { login } = useAuth();
+  const locationState = location.state as LoginLocationState;
+  const passwordReset = Boolean(locationState?.passwordReset);
+  const redirectTo = getRedirectTarget(locationState);
+  const { login, isAuthenticated, loading } = useAuth();
   const formik = useFormik({
     initialValues: {
       email: "",
@@ -39,11 +59,15 @@ export const Login = (): React.ReactElement => {
       try {
         const { success, error } = await login(values.email, values.password);
 
-        if (isMounted() && success) {
-          navigate("/");
+        if (!isMounted()) {
+          return;
+        }
+
+        if (success) {
+          navigate(redirectTo, { replace: true });
         } else {
           helpers.setStatus({ success: false });
-          helpers.setErrors({ submit: error as any });
+          helpers.setErrors({ submit: (error ?? "Accesso non riuscito.") as any });
           helpers.setSubmitting(false);
         }
       } catch (err: any) {
@@ -51,12 +75,16 @@ export const Login = (): React.ReactElement => {
 
         if (isMounted()) {
           helpers.setStatus({ success: false });
-          helpers.setErrors({ submit: err.message });
+          helpers.setErrors({ submit: err?.message ?? "Accesso non riuscito." });
           helpers.setSubmitting(false);
         }
       }
     },
   });
+
+  if (!loading && isAuthenticated) {
+    return <Navigate to={redirectTo} replace />;
+  }
 
   return (
     <AuthLayout title="Log in">

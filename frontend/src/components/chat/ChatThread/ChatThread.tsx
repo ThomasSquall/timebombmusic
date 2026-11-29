@@ -7,7 +7,8 @@ import { Scrollbar } from "components/core/Scrollbar";
 import { ChatMessageAdd } from "components/chat/ChatMessageAdd";
 import { ChatMessages } from "components/chat/ChatMessages";
 import { ChatThreadToolbar } from "components/chat/ChatThreadToolbar";
-import { use } from "hooks/use";
+import { useChatContext } from "hooks/chat";
+import toast from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "contexts/jwt-provider";
 import { useWebsockets } from "../../../hooks/websockets";
@@ -20,7 +21,8 @@ interface ChatThreadProps {
 export const ChatThread: FC<ChatThreadProps> = (props) => {
   const { threadId } = props;
   const navigate = useNavigate();
-  const { thread, participants, addMessageToThread } = use.useChat;
+  const { thread, participants, addMessageToThread, refreshThread } =
+    useChatContext();
   const messagesRef = useRef<any>(null);
   const { getAccessTokenSilently } = useAuth();
 
@@ -72,72 +74,48 @@ export const ChatThread: FC<ChatThreadProps> = (props) => {
   }, [thread]);
 
   const { echo } = useWebsockets();
+  const addMessageRef = useRef(addMessageToThread);
+  addMessageRef.current = addMessageToThread;
+  const realThreadId = thread?.id;
 
   useEffect(() => {
-    if (!echo) {
+    if (!echo || !realThreadId) {
       return;
     }
 
+    const channelName = "thread." + realThreadId;
+
     echo
-      .channel("thread." + thread?.id)
+      .private(channelName)
       .listen("NewMessage", ({ message }: { message: Message }) => {
-        addMessageToThread(message);
+        addMessageRef.current(message);
       });
-  }, [addMessageToThread, echo, thread]);
 
-  // If we have the thread, we use its ID to add a new message
-  // Otherwise we use the recipients IDs. When using participant IDs, it means that we have to
-  // get the thread.
+    return () => {
+      echo.leave(channelName);
+    };
+  }, [echo, realThreadId]);
+
   const handleSendMessage = async (body: string): Promise<void> => {
-    await (async () => {
+    try {
       const accessToken = await getAccessTokenSilently();
-      await sendMessage({ accessToken, threadId, body });
-    })();
-    /*
+      const response = await sendMessage({ accessToken, threadId, body });
 
-  try {
-    if (thread) {
-      dispatch(
-        addMessage({
-          threadId: thread.id,
-          body,
-        })
-      );
-    } else {
-      const recipientIds = participants
-        .filter((participant) => participant.id !== user.id)
-        .map((participant) => participant.id);
+      if (response.error) {
+        toast.error(response.error.message);
+        return;
+      }
 
-      // @ts-ignore
-      const threadId: string = dispatch(
-        addMessage({
-          recipientIds,
-          body,
-        })
-      );
-
-      dispatch(
-        getThread({
-          threadId: threadId,
-        })
-      );
-      // @ts-ignore
-      dispatch(setActiveThread(threadId));
+      const created = response.data?.message ?? response.data?.data;
+      if (created && created.id !== undefined) {
+        // Deduped by id against the realtime event.
+        addMessageToThread(created as Message);
+      } else {
+        await refreshThread();
+      }
+    } catch (e) {
+      toast.error("Impossibile inviare il messaggio");
     }
-
-    // Scroll to bottom of the messages after adding the new message
-    if (messagesRef?.current) {
-      const scrollElement = messagesRef.current.getScrollElement();
-
-      scrollElement.scrollTo({
-        top: messagesRef.current.el.scrollHeight,
-        behavior: "smooth",
-      });
-    }
-  } catch (err) {
-    console.error(err);
-  }
-     */
   };
 
   return (

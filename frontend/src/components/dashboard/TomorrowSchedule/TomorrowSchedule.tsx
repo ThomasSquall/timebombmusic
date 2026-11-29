@@ -35,7 +35,7 @@ const TomorrowSchedule: FC = (props) => {
             {todos?.length !== 0 &&
               todos?.map((todo: Todo) => (
                 <TableRow
-                  key={todo.name}
+                  key={todo.id}
                   sx={{
                     "&:last-child td": {
                       border: 0,

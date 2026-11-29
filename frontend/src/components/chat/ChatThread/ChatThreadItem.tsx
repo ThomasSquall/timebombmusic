@@ -65,7 +65,7 @@ export const ChatThreadItem: FC<ChatThreadItemProps> = (props) => {
   const user = useUser();
 
   const recipients = thread.participants!.filter(
-    (participant) => participant.id !== "" + user?.id
+    (participant) => String(participant.id) !== String(user?.id)
   );
   const lastMessage = thread.messages[thread.messages.length - 1];
   const name = recipients
@@ -80,7 +80,7 @@ export const ChatThreadItem: FC<ChatThreadItemProps> = (props) => {
   let content = "";
 
   if (lastMessage) {
-    const author = lastMessage.author_id === "" + user?.id ? "Me: " : "";
+    const author = String(lastMessage.author_id) === String(user?.id) ? "Me: " : "";
     const message =
       lastMessage.content_type === "image" ? "Sent a photo" : lastMessage.body;
 

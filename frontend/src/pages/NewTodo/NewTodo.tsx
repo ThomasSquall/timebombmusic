@@ -4,6 +4,7 @@ import { useAuth } from "contexts/jwt-provider";
 import { Box, Link as MUILink, Typography } from "@mui/material";
 import { Container } from "@mui/system";
 import { Link } from "react-router-dom";
+import toast from "react-hot-toast";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import { getUser as getUserService } from "../../services/user.service";
 import { User } from "../../types/User";
@@ -33,14 +34,21 @@ export const NewTodo = (): React.ReactElement => {
         return;
       }
 
-      await deleteTodo({
+      const { error } = await deleteTodo({
         accessToken: await getAccessTokenSilently(),
         id: Number(todoId),
       });
 
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+
+      toast.success("Compito eliminato correttamente!");
       navigate(`/users/${user?.id}`);
     } catch (err) {
       console.error(err);
+      toast.error("Qualcosa è andato storto!");
     }
   };
 
@@ -51,6 +59,11 @@ export const NewTodo = (): React.ReactElement => {
     try {
       const accessToken = await getAccessTokenSilently();
       const data = await getTodoService({ accessToken, id: parseInt(todoId) });
+
+      if (data.error || !data.data) {
+        toast.error(data.error?.message ?? "Compito non trovato");
+        return;
+      }
 
       setTodo({
         id: data.data.id,
@@ -73,6 +86,11 @@ export const NewTodo = (): React.ReactElement => {
     try {
       const accessToken = await getAccessTokenSilently();
       const data = await getUserService({ accessToken, id: userId });
+
+      if (data.error || !data.data) {
+        toast.error(data.error?.message ?? "Utente non trovato");
+        return;
+      }
 
       setUser(data.data as User);
     } catch (err) {

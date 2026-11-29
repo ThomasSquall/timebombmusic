@@ -22,6 +22,7 @@ import { useCalendar } from "hooks/calendar";
 import { useUser } from "hooks/user";
 import { getUser } from "services/user.service";
 import { User } from "types/User";
+import { fromApiDate } from "utils/date";
 import { getInitials } from "utils/get-initials";
 import { useAuth } from "contexts/jwt-provider";
 
@@ -29,7 +30,7 @@ export const Calendar = () => {
   const user = useUser();
   const smDown = useMediaQuery((theme: Theme) => theme.breakpoints.down("sm"));
 
-  const { todos } = useCalendar(user?.is_admin);
+  const { todos, refetch } = useCalendar(user?.is_admin);
 
   const [userDetails, setUserDetails] = useState<{ [key: number]: User }>({});
   const { getAccessTokenSilently } = useAuth();
@@ -44,7 +45,9 @@ export const Calendar = () => {
           for (const todo of todos) {
             if (todo.user_id && !userMap[todo.user_id]) {
               const { data } = await getUser({ accessToken, id: todo.user_id });
-              userMap[todo.user_id] = data as User;
+              if (data) {
+                userMap[todo.user_id] = data as User;
+              }
             }
           }
         }
@@ -75,8 +78,7 @@ export const Calendar = () => {
     }) ?? [];
 
   const refetchTodos = async () => {
-    console.log("aggiorna");
-    // window.location.reload();
+    await refetch();
   };
 
   // const getUserInitials = (user) => {
@@ -91,7 +93,6 @@ export const Calendar = () => {
     dialog,
     view,
     handleDateToday,
-    handleDelete,
     handleViewChange,
     handleDatePrev,
     handleDateNext,
@@ -247,8 +248,8 @@ export const Calendar = () => {
             ? {
                 id: selectedEvent.id,
                 allDay: true,
-                start: selectedEvent.start as number,
-                end: selectedEvent.end as number,
+                start: (fromApiDate(selectedEvent.start as string) ?? new Date()).getTime(),
+                end: (fromApiDate(selectedEvent.end as string) ?? new Date()).getTime(),
                 title: selectedEvent.title ?? "",
                 description:
                   todos?.find((todo) => `${todo.id}` === selectedEvent.id)
@@ -260,15 +261,16 @@ export const Calendar = () => {
             : undefined
         }
         onAddComplete={async (event) => {
-          await handleNewEvent(event);
-          // eslint-disable-next-line no-restricted-globals
-          location.reload();
+          const ok = await handleNewEvent(event);
+          if (ok) {
+            await refetch();
+          }
         }}
         onClose={handleCloseDialog}
         onDeleteComplete={async () => {
-          await handleDelete(selectedEvent ? selectedEvent?.id ?? "" : "");
-          // eslint-disable-next-line no-restricted-globals
-          location.reload();
+          // the dialog already deleted the todo
+          handleCloseDialog();
+          await refetch();
         }}
         onEditComplete={handleCloseDialog}
         open={dialog.isOpen}

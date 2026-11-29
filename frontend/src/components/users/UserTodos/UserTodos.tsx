@@ -15,6 +15,7 @@ import {
 } from "@mui/material";
 import { Link, useNavigate } from "react-router-dom";
 import { Scrollbar, SeverityPill } from "components/core";
+import { formatApiDateIt } from "utils/date";
 import { Plus as PlusIcon } from "icons/plus";
 import { Pencil } from "../../../icons/pencil";
 
@@ -86,7 +87,7 @@ export const UserTodos: FC<UserTodosProps> = (props) => {
             {paginatedTodos.map((todo) => (
               <TableRow key={todo.id}>
                 <TableCell>#{todo.id}</TableCell>
-                <TableCell>{todo.due_date}</TableCell>
+                <TableCell>{formatApiDateIt(todo.due_date)}</TableCell>
                 <TableCell>{todo.name}</TableCell>
                 <TableCell>{todo.notes}</TableCell>
                 <TableCell>

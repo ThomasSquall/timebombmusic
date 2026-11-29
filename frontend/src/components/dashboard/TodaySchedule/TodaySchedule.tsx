@@ -36,7 +36,7 @@ const TodaySchedule: FC = (props) => {
             {todos?.length !== 0 &&
               todos?.map((todo: Todo, index: number) => (
                 <TableRow
-                  key={todo?.name}
+                  key={todo?.id ?? index}
                   sx={{
                     "&:last-child td": {
                       border: 0,

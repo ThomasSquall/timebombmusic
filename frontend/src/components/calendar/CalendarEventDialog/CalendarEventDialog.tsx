@@ -22,6 +22,7 @@ import type { CalendarEvent } from "types/Calendar";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { useAuth } from "contexts/jwt-provider";
+import { toApiDate, toDate } from "utils/date";
 import { deleteTodo, updateTodo } from "services/todos.service";
 
 interface CalendarEventFormProps {
@@ -30,8 +31,8 @@ interface CalendarEventFormProps {
     title: string;
     description: string;
     start: number;
-    user_id: number;
-  }) => void;
+    user_id?: number;
+  }) => void | Promise<unknown>;
   onClose?: () => void;
   onDeleteComplete?: () => void;
   onEditComplete?: () => void;
@@ -121,30 +122,40 @@ export const CalendarEventDialog: FC<CalendarEventFormProps> = (props) => {
     }),
     onSubmit: async (values, helpers): Promise<void> => {
       try {
+        const startDate = toDate(values.start) ?? new Date();
+
         if (event && event.id) {
-          await updateTodo({
+          const { error } = await updateTodo({
             accessToken: await getAccessTokenSilently(),
             id: Number(event.id),
             name: values.title,
             notes: values.description,
-            due_date: new Date(values.start).toISOString(),
+            due_date: toApiDate(startDate),
             completed: values.completed,
           });
-          helpers.setStatus({ success: true });
+
           helpers.setSubmitting(false);
+
+          if (error) {
+            helpers.setStatus({ success: false });
+            toast.error(error.message);
+            return;
+          }
+
+          helpers.setStatus({ success: true });
           toast.success("Compito aggiornato correttamente!");
           onClose?.();
-          refetchTodos();
-          window.location.reload();
+          await refetchTodos();
         }
 
         if (!event && onAddComplete) {
-          onAddComplete({
+          await onAddComplete({
             description: values.description,
-            start: values.start.getTime(),
+            start: startDate.getTime(),
             title: values.title,
-            user_id: 1, // TODO: Replace with actual user id
+            user_id: authUser?.id,
           });
+          helpers.setSubmitting(false);
         }
 
         if (event && onEditComplete) {
@@ -152,7 +163,7 @@ export const CalendarEventDialog: FC<CalendarEventFormProps> = (props) => {
         }
       } catch (err: any) {
         console.error(err);
-        toast.error("Something went wrong!");
+        toast.error("Qualcosa è andato storto!");
         helpers.setStatus({ success: false });
         helpers.setErrors({ submit: err.message });
         helpers.setSubmitting(false);
@@ -183,14 +194,21 @@ export const CalendarEventDialog: FC<CalendarEventFormProps> = (props) => {
         return;
       }
 
-      await deleteTodo({
+      const { error } = await deleteTodo({
         accessToken: await getAccessTokenSilently(),
         id: Number(event.id),
       });
 
+      if (error) {
+        toast.error(error.message);
+        return;
+      }
+
+      toast.success("Compito eliminato correttamente!");
       onDeleteComplete?.();
     } catch (err) {
       console.error(err);
+      toast.error("Qualcosa è andato storto!");
     }
   };
 
@@ -251,7 +269,7 @@ export const CalendarEventDialog: FC<CalendarEventFormProps> = (props) => {
               <DesktopDatePicker
                 label="Data"
                 onChange={handleStartDateChange}
-                inputFormat="MM/DD/YYYY"
+                inputFormat="DD/MM/YYYY"
                 renderInput={(inputProps) => (
                   <TextField
                     error={Boolean(formik.touched.start && formik.errors.start)}

@@ -16,7 +16,7 @@ import type { Contact, Thread } from "types/Chat";
 import { Scrollbar } from "components/core/Scrollbar";
 import { ChatContactSearch } from "components/chat/ChatContactSearch";
 import { ChatThreadItem } from "components/chat/ChatThread";
-import { use } from "hooks/use";
+import { useChatContext } from "hooks/chat";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "contexts/jwt-provider";
 import { getThreadByUser } from "../../../services/chat.service";
@@ -49,13 +49,13 @@ const ChatSidebarMobile = styled(Drawer)({
 
 export const ChatSidebar: FC<ChatSidebarProps> = (props) => {
   const { containerRef, onClose, open, ...other } = props;
-  const { threads, activeThreadId } = use.useChat;
+  const { threads, activeThreadId } = useChatContext();
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchResults, setSearchResults] = useState<Contact[]>([]);
   const mdUp = useMediaQuery((theme: Theme) => theme.breakpoints.up("md"));
   const navigate = useNavigate();
-  const { searchContacts } = use.useChat;
+  const { searchContacts } = useChatContext();
   const { getAccessTokenSilently } = useAuth();
   const handleSearchClickAway = (): void => {
     setIsSearchFocused(false);

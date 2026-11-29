@@ -1,83 +1,189 @@
 import axios from "axios";
+import { AUTH_UNAUTHORIZED_EVENT } from "services/external-api.service";
 import React, {
   createContext,
+  useCallback,
   useContext,
-  useState,
   useEffect,
-  ReactNode,
+  useMemo,
   useRef,
+  useState,
+  ReactNode,
 } from "react";
-import { getCurrentUser, impersonateUser, stopImpersonation } from "../services/user.service";
+import {
+  getCurrentUser,
+  impersonateUser,
+  stopImpersonation,
+} from "../services/user.service";
 import { CurrentUser, ImpersonatorInfo } from "types/User";
 import { normalizeCurrentUser } from "utils/normalize-current-user";
 
-// Login function
-const login = async (email: string, password: string) => {
+const API_URL = process.env.REACT_APP_API_SERVER_URL;
+const TOKEN_KEY = "token";
+
+/**
+ * A token is considered expired this many seconds before its real `exp`, so a
+ * request started right before expiry does not reach the server with a dead
+ * token.
+ */
+const EXPIRY_SKEW_SECONDS = 60;
+
+// ---------------------------------------------------------------------------
+// Token helpers (no signature verification: the server is the authority, the
+// client only reads `exp` to decide when to refresh).
+// ---------------------------------------------------------------------------
+
+const decodeJwtPayload = (token: string): Record<string, unknown> | null => {
   try {
-    const response = await axios.post(
-      process.env.REACT_APP_API_SERVER_URL + "/login",
-      {
-        email,
-        password,
-      },
+    const part = token.split(".")[1];
+    if (!part) {
+      return null;
+    }
+    let base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    while (base64.length % 4) {
+      base64 += "=";
+    }
+    const json = decodeURIComponent(
+      Array.from(atob(base64))
+        .map((c) => "%" + c.charCodeAt(0).toString(16).padStart(2, "0"))
+        .join(""),
     );
-    const token = response.data.token;
-    // Store the token in localStorage or a cookie for subsequent requests.
-    localStorage.setItem("token", token);
-    return {
-      success: true,
-      error: null,
-      data: token,
-    };
-  } catch (error: any) {
-    console.error("Login failed:", error.response.data.message);
-    return {
-      success: false,
-      error: error.response.data.message,
-      data: null,
-    };
+    const payload = JSON.parse(json);
+    return payload && typeof payload === "object" ? payload : null;
+  } catch {
+    return null;
   }
 };
 
-// Logout function
-const logout = async () => {
-  try {
-    const token = localStorage.getItem("token");
-    localStorage.removeItem("token");
+/** Expiry of the token in ms since epoch, or null if it cannot be read. */
+export const getTokenExpiry = (token: string): number | null => {
+  const exp = decodeJwtPayload(token)?.exp;
+  return typeof exp === "number" ? exp * 1000 : null;
+};
 
-    await axios.post(process.env.REACT_APP_API_SERVER_URL + "/logout", null, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    // Remove the token from localStorage or a cookie.
-    return true;
-  } catch (error: any) {
-    console.error("Logout failed:", error.response.data.message);
+/**
+ * True when the token is expired (or about to be, within the skew). A token
+ * whose `exp` cannot be read is treated as valid and left to the server.
+ */
+export const isTokenExpired = (
+  token: string,
+  skewSeconds: number = EXPIRY_SKEW_SECONDS,
+  now: number = Date.now(),
+): boolean => {
+  const expiry = getTokenExpiry(token);
+  if (expiry === null) {
     return false;
   }
+  return expiry - skewSeconds * 1000 <= now;
 };
 
-interface AuthUser {
-  token: string;
-  id: number;
-  avatar: string;
-  name: string;
-  email: string;
-  is_admin: boolean;
+const readStoredToken = (): string | null => {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+
+const writeStoredToken = (token: string | null) => {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // storage unavailable (private mode): the session just won't persist
+  }
+};
+
+const extractErrorMessage = (error: any, fallback: string): string => {
+  const data = error?.response?.data;
+  if (data && typeof data.message === "string" && data.message) {
+    return data.message;
+  }
+  if (data && typeof data.error === "string" && data.error) {
+    return data.error;
+  }
+  if (error?.response === undefined) {
+    return "Impossibile contattare il server. Controlla la connessione.";
+  }
+  return fallback;
+};
+
+// ---------------------------------------------------------------------------
+// API calls that don't go through user.service
+// ---------------------------------------------------------------------------
+
+const requestLogin = async (email: string, password: string) => {
+  try {
+    const response = await axios.post(API_URL + "/login", { email, password });
+    const token: string | undefined = response.data?.token;
+    if (!token) {
+      return { token: null, error: "Token non ricevuto dal server." };
+    }
+    return { token, error: null };
+  } catch (error: any) {
+    const message = extractErrorMessage(error, "Credenziali non valide.");
+    console.error("Login failed:", message);
+    return { token: null, error: message };
+  }
+};
+
+const requestLogout = async (token: string) => {
+  try {
+    await axios.post(API_URL + "/logout", null, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch (error: any) {
+    // The local session is already gone; a failed server call is not fatal.
+    console.error("Logout failed:", extractErrorMessage(error, "logout error"));
+  }
+};
+
+const requestRefresh = async (token: string): Promise<string> => {
+  const response = await axios.get(API_URL + "/refresh-token", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const refreshed: string | undefined = response.data?.token;
+  if (!refreshed) {
+    throw new Error("Token non ricevuto durante il refresh");
+  }
+  return refreshed;
+};
+
+// ---------------------------------------------------------------------------
+// Context
+// ---------------------------------------------------------------------------
+
+export interface AuthUser extends CurrentUser {
   impersonator: ImpersonatorInfo | null;
   isImpersonating: boolean;
 }
 
-interface JWTContextType {
+type ActionResult = { success: boolean; error: string | null };
+
+export interface JWTContextType {
   user: AuthUser | null;
   isAuthenticated: boolean;
+  /** True only while the session stored at app start is being restored. */
   loading: boolean;
-  login: (email: string, password: string) => Promise<{ success: boolean, error: string | null }>;
+  login: (email: string, password: string) => Promise<ActionResult>;
   logout: () => Promise<void>;
+  /**
+   * Returns a valid access token, refreshing it (once, shared by all callers)
+   * when it is expired. Returns "" when there is no session or the refresh
+   * failed (the session is then cleared). Referentially stable.
+   */
   getAccessTokenSilently: () => Promise<string>;
-  impersonate: (userId: number) => Promise<{ success: boolean; error: string | null }>;
-  stopImpersonation: () => Promise<{ success: boolean; error: string | null }>;
+  /**
+   * Replaces the session token (e.g. the one returned by change-password),
+   * persists it and reloads the current user. Resolves to true when the user
+   * was loaded.
+   */
+  setSessionToken: (token: string) => Promise<boolean>;
+  impersonate: (userId: number) => Promise<ActionResult>;
+  stopImpersonation: () => Promise<ActionResult>;
 }
 
 const JWTContext = createContext<JWTContextType | undefined>(undefined);
@@ -94,228 +200,310 @@ interface JWTProviderProps {
   children: ReactNode;
 }
 
+const toAuthUser = (data: CurrentUser): AuthUser => {
+  const normalized = normalizeCurrentUser(data);
+  return {
+    ...normalized,
+    impersonator: normalized.impersonator ?? null,
+    isImpersonating: normalized.isImpersonating ?? false,
+  };
+};
+
 export const JWTProvider: React.FC<JWTProviderProps> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const refreshLock = useRef<Promise<string> | null>(null);
 
-  const isAuthenticated = !!user;
+  /** Single in-flight refresh shared by every caller. */
+  const refreshPromiseRef = useRef<Promise<string> | null>(null);
+  /**
+   * Bumped whenever the session is replaced or cleared, so async work started
+   * for an older session (a slow user fetch, a refresh) can't overwrite it.
+   */
+  const sessionGenerationRef = useRef(0);
 
-  useEffect(() => {
-    // Check if the user is authenticated on app load
-    const token = localStorage.getItem("token");
-    if (token) {
-      internalSetUser(token);
-    }
-    setLoading(false);
+  const clearSession = useCallback(() => {
+    sessionGenerationRef.current += 1;
+    refreshPromiseRef.current = null;
+    writeStoredToken(null);
+    setUser(null);
   }, []);
 
-  const internalSetUser = (token: string) => {
-    getCurrentUser({ accessToken: token })
-      .then((response) => {
-        if (response.error || !response.data) {
-          setUser(null);
-          return;
-        }
-
-        const currentUser = response.data as CurrentUser;
-
-        const normalizedUser = normalizeCurrentUser(currentUser);
-
-        setUser({
-          token,
-          id: normalizedUser.id,
-          avatar: normalizedUser.avatar,
-          name: normalizedUser.name,
-          email: normalizedUser.email,
-          is_admin: normalizedUser.is_admin,
-          impersonator: normalizedUser.impersonator ?? null,
-          isImpersonating: normalizedUser.isImpersonating ?? false,
-        });
-      })
-      .catch(() => {
-        setUser(null);
-      });
-  };
-
-  const clearSession = () => {
-    localStorage.removeItem("token");
-    setUser(null);
-  };
-
-  const getAccessTokenSilently = async () => {
-    if (refreshLock.current) {
-      // If a token refresh operation is in progress, wait for it to complete
-      return refreshLock.current;
+  /**
+   * Refreshes the stored token. Concurrent callers get the same promise: it is
+   * created synchronously, before any await, so only one /refresh-token call
+   * is ever made per expired token (the backend blacklists the old token on
+   * the first refresh, with no grace period). Resolves to "" on failure, after
+   * clearing the session.
+   */
+  const refreshAccessToken = useCallback((): Promise<string> => {
+    if (refreshPromiseRef.current) {
+      return refreshPromiseRef.current;
     }
 
-    try {
-      const token = localStorage.getItem("token");
+    const oldToken = readStoredToken();
+    if (!oldToken) {
+      return Promise.resolve("");
+    }
 
-      if (!token) {
+    const generation = sessionGenerationRef.current;
+
+    const promise = requestRefresh(oldToken)
+      .then((newToken) => {
+        if (generation !== sessionGenerationRef.current) {
+          // Session was replaced/cleared meanwhile: don't resurrect it.
+          return readStoredToken() ?? "";
+        }
+        writeStoredToken(newToken);
+        return newToken;
+      })
+      .catch((error: any) => {
+        // Another tab may have refreshed the same token first.
+        const current = readStoredToken();
+        if (current && current !== oldToken && !isTokenExpired(current)) {
+          return current;
+        }
+        if (generation === sessionGenerationRef.current) {
+          console.error(
+            "Token refresh failed:",
+            extractErrorMessage(error, error?.message ?? "refresh error"),
+          );
+          clearSession();
+        }
         return "";
-      }
+      })
+      .finally(() => {
+        if (refreshPromiseRef.current === promise) {
+          refreshPromiseRef.current = null;
+        }
+      });
 
-      // Check token validity by making a request to your Laravel endpoint
-      const response = await axios.get(
-        process.env.REACT_APP_API_SERVER_URL + "/check-token-validity",
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        },
-      );
+    refreshPromiseRef.current = promise;
+    return promise;
+  }, [clearSession]);
 
-      if (response.data.isValid) {
-        // Token is still valid, return the token
-        return token;
-      } else {
-        // Token is invalid, perform token refresh
-        refreshLock.current = axios
-          .get(process.env.REACT_APP_API_SERVER_URL + "/refresh-token", {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          })
-          .then((refreshResponse) => {
-            const refreshedToken = refreshResponse.data.token;
-
-            if (!refreshedToken) {
-              throw new Error("Token non ricevuto durante il refresh");
-            }
-
-            // Update the token in localStorage
-            localStorage.setItem("token", refreshedToken);
-            internalSetUser(refreshedToken);
-
-            // Clear the lock
-            refreshLock.current = null;
-
-            return refreshedToken;
-          });
-
-        return await refreshLock.current;
-      }
-    } catch (error: any) {
-      console.error("Token refresh failed:", error.message);
-
-      refreshLock.current = null;
-      clearSession();
-
+  const getAccessTokenSilently = useCallback(async (): Promise<string> => {
+    // Everything up to the refresh call is synchronous, so parallel callers
+    // all see the same in-flight promise.
+    if (refreshPromiseRef.current) {
+      return refreshPromiseRef.current;
+    }
+    const token = readStoredToken();
+    if (!token) {
       return "";
     }
-  };
-
-  const handleLogin = async (email: string, password: string) => {
-    const { success, error, data: token } = await login(email, password);
-
-    if (success) {
-      if (token) {
-        internalSetUser(token);
-      }
+    if (!isTokenExpired(token)) {
+      return token;
     }
-    return {
-      success,
-      error
-    };
-  };
+    return refreshAccessToken();
+  }, [refreshAccessToken]);
 
-  const handleLogout = async () => {
-    await logout();
-    setUser(null);
-  };
+  /**
+   * Loads the current user for `token` (which must already be stored).
+   * On 401 it refreshes once and retries; if the session is not recoverable
+   * (refresh failed, 401/403/404) it is cleared. A network/server error keeps
+   * the stored token but leaves the user unset.
+   */
+  const loadUser = useCallback(
+    async (token: string): Promise<boolean> => {
+      const generation = sessionGenerationRef.current;
 
-  const handleImpersonate = async (userId: number) => {
-    try {
-      const accessToken = await getAccessTokenSilently();
-
-      if (!accessToken) {
-        return { success: false, error: "Token non disponibile" };
+      let accessToken = token;
+      if (isTokenExpired(accessToken)) {
+        accessToken = await refreshAccessToken();
+        if (!accessToken) {
+          return false;
+        }
       }
 
-      const response = await impersonateUser({
-        accessToken,
-        userId,
+      let response = await getCurrentUser({ accessToken });
+
+      if (response.status === 401) {
+        if (generation !== sessionGenerationRef.current) {
+          return false;
+        }
+        const refreshed = await refreshAccessToken();
+        if (!refreshed) {
+          return false;
+        }
+        accessToken = refreshed;
+        response = await getCurrentUser({ accessToken });
+      }
+
+      if (generation !== sessionGenerationRef.current) {
+        return false;
+      }
+
+      if (response.error || !response.data) {
+        const status = response.status;
+        if (status === 401 || status === 403 || status === 404) {
+          clearSession();
+        } else {
+          console.error(
+            "Unable to load the current user:",
+            response.error?.message,
+          );
+          setUser(null);
+        }
+        return false;
+      }
+
+      setUser(toAuthUser(response.data as CurrentUser));
+      return true;
+    },
+    [clearSession, refreshAccessToken],
+  );
+
+  const setSessionToken = useCallback(
+    async (token: string): Promise<boolean> => {
+      sessionGenerationRef.current += 1;
+      refreshPromiseRef.current = null;
+      writeStoredToken(token);
+      return loadUser(token);
+    },
+    [loadUser],
+  );
+
+  // A revoked token (401 on an authenticated API call) ends the session,
+  // unless the failing request used an older token that was since replaced.
+  useEffect(() => {
+    const onUnauthorized = (event: Event) => {
+      const failedToken = (event as CustomEvent<{ token?: string }>).detail?.token;
+
+      if (failedToken && failedToken === readStoredToken()) {
+        clearSession();
+      }
+    };
+
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+
+    return () => window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, onUnauthorized);
+  }, [clearSession]);
+
+  // Restore the stored session on app start; stay in `loading` until done.
+  useEffect(() => {
+    let cancelled = false;
+    const token = readStoredToken();
+
+    if (!token) {
+      setLoading(false);
+      return;
+    }
+
+    loadUser(token)
+      .catch((error) => {
+        console.error("Session restore failed:", error);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
       });
 
-      if (response.error) {
-        return { success: false, error: response.error.message };
-      }
+    return () => {
+      cancelled = true;
+    };
+  }, [loadUser]);
 
-      const token = (response.data as { token?: string })?.token;
-
+  const login = useCallback(
+    async (email: string, password: string): Promise<ActionResult> => {
+      const { token, error } = await requestLogin(email, password);
       if (!token) {
-        return { success: false, error: "Token non ricevuto" };
+        return { success: false, error };
       }
-
-      localStorage.setItem("token", token);
-      internalSetUser(token);
-
+      const loaded = await setSessionToken(token);
+      if (!loaded) {
+        return {
+          success: false,
+          error: "Accesso effettuato ma impossibile caricare il profilo. Riprova.",
+        };
+      }
       return { success: true, error: null };
-    } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message ?? "Impossibile impersonare l'utente",
-      };
-    }
-  };
-
-  const handleStopImpersonation = async () => {
-    try {
-      const accessToken = await getAccessTokenSilently();
-
-      if (!accessToken) {
-        return { success: false, error: "Token non disponibile" };
-      }
-
-      const response = await stopImpersonation({ accessToken });
-
-      if (response.error) {
-        return { success: false, error: response.error.message };
-      }
-
-      const token = (response.data as { token?: string })?.token;
-
-      if (!token) {
-        return { success: false, error: "Token non ricevuto" };
-      }
-
-      localStorage.setItem("token", token);
-      internalSetUser(token);
-
-      return { success: true, error: null };
-    } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message ?? "Impossibile terminare l'impersonificazione",
-      };
-    }
-  };
-
-  const handleRefreshTokenSilently = async () => {
-    try {
-      // Check token validity and refresh if needed
-      const refreshedToken = await getAccessTokenSilently();
-      return refreshedToken;
-    } catch (error) {
-      throw error;
-    }
-  };
-
-  return (
-    <JWTContext.Provider
-      value={{
-        user,
-        isAuthenticated,
-        loading,
-        login: handleLogin,
-        logout: handleLogout,
-        getAccessTokenSilently: handleRefreshTokenSilently,
-        impersonate: handleImpersonate,
-        stopImpersonation: handleStopImpersonation,
-      }}
-    >
-      {children}
-    </JWTContext.Provider>
+    },
+    [setSessionToken],
   );
+
+  const logout = useCallback(async () => {
+    const token = readStoredToken();
+    clearSession();
+    if (token) {
+      await requestLogout(token);
+    }
+  }, [clearSession]);
+
+  const swapToken = useCallback(
+    async (
+      request: (accessToken: string) => ReturnType<typeof stopImpersonation>,
+      fallbackError: string,
+    ): Promise<ActionResult> => {
+      try {
+        const accessToken = await getAccessTokenSilently();
+        if (!accessToken) {
+          return { success: false, error: "Token non disponibile" };
+        }
+
+        const response = await request(accessToken);
+        if (response.error) {
+          return { success: false, error: response.error.message };
+        }
+
+        const token = (response.data as { token?: string } | null)?.token;
+        if (!token) {
+          return { success: false, error: "Token non ricevuto" };
+        }
+
+        const loaded = await setSessionToken(token);
+        if (!loaded) {
+          return { success: false, error: fallbackError };
+        }
+        return { success: true, error: null };
+      } catch (error: any) {
+        return { success: false, error: error?.message ?? fallbackError };
+      }
+    },
+    [getAccessTokenSilently, setSessionToken],
+  );
+
+  const impersonate = useCallback(
+    (userId: number) =>
+      swapToken(
+        (accessToken) => impersonateUser({ accessToken, userId }),
+        "Impossibile impersonare l'utente",
+      ),
+    [swapToken],
+  );
+
+  const handleStopImpersonation = useCallback(
+    () =>
+      swapToken(
+        (accessToken) => stopImpersonation({ accessToken }),
+        "Impossibile terminare l'impersonificazione",
+      ),
+    [swapToken],
+  );
+
+  const value = useMemo<JWTContextType>(
+    () => ({
+      user,
+      isAuthenticated: !!user,
+      loading,
+      login,
+      logout,
+      getAccessTokenSilently,
+      setSessionToken,
+      impersonate,
+      stopImpersonation: handleStopImpersonation,
+    }),
+    [
+      user,
+      loading,
+      login,
+      logout,
+      getAccessTokenSilently,
+      setSessionToken,
+      impersonate,
+      handleStopImpersonation,
+    ],
+  );
+
+  return <JWTContext.Provider value={value}>{children}</JWTContext.Provider>;
 };

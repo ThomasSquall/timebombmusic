@@ -67,7 +67,7 @@ export const OverallResults: FC = (props) => {
             </Grid>
           )} */}
 
-          {Object.keys(result).length && (
+          {Object.keys(result).length > 0 && (
             <Grid
               item
               xs={12}
@@ -76,10 +76,10 @@ export const OverallResults: FC = (props) => {
               sx={{ textAlign: { xs: "center", sm: "left" } }}
             >
               <Typography color="textSecondary" variant="overline">
-                {"Giorni totali"}
+                {"Giorni completati"}
               </Typography>
               <Typography color="textPrimary" variant="body1">
-                {result?.total} / {result?.days}
+                {result?.days ?? 0} / {result?.total ?? 0}
               </Typography>
               {/* <Divider sx={{ my: 1 }} /> */}
               <LegendRow legend={"100%"} color={chart.color1} />

@@ -24,9 +24,9 @@ export const getTodosPercentages = async ({
 
   return {
     data: {
-        hundred: data?.['100'],
-        aboveFifty: data?.above_50,
-        belowFifty: data?.below_50,
+      hundred: Number(data?.["100"]) || 0,
+      aboveFifty: Number(data?.above_50) || 0,
+      belowFifty: Number(data?.below_50) || 0,
     },
     error,
   };
@@ -38,7 +38,7 @@ type GetTodosDaysCountParams = {
 
 export const getTodosDaysCount = async ({
   accessToken,
-}: GetTodosDaysCountParams): Promise<number> => {
+}: GetTodosDaysCountParams): Promise<ApiResponse> => {
   const config: AxiosRequestConfig = {
     url: `${apiServerUrl}/dashboard/days/count`,
     method: "GET",
@@ -48,7 +48,10 @@ export const getTodosDaysCount = async ({
     },
   };
 
-  const { data } = await callExternalApi({ config });
+  const { data, error } = await callExternalApi({ config });
 
-  return data as number;
+  return {
+    data: Number(data) || 0,
+    error,
+  };
 };

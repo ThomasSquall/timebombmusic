@@ -14,7 +14,7 @@ export const ChatThreadToolbar: FC<ChatThreadToolbarProps> = (props) => {
   const user = useUser();
 
   const recipients = participants.filter(
-    (participant) => participant.id !== "" + user?.id
+    (participant) => String(participant.id) !== String(user?.id)
   );
   const name = recipients
     .reduce(
